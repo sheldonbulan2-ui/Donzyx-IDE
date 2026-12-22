@@ -8,9 +8,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -77,14 +79,34 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             CompositionLocalProvider(LocalAppContainer provides appContainer) {
-                val settings by appContainer.settingsStore.settings.collectAsState(initial = AppSettings())
+                // Wait for real DataStore read before mounting NavHost to prevent auto-back on recreation
+                val settingsOrNull by appContainer.settingsStore.settings.collectAsState(initial = null)
+                val settings = settingsOrNull
+
                 DonzyxTheme(
-                    themeMode = settings.themeMode,
-                    accentPreset = settings.accentPreset,
-                    editorFont = settings.editorFont,
-                    userReduceMotion = settings.reduceMotion
+                    themeMode = (settings ?: AppSettings()).themeMode,
+                    accentPreset = (settings ?: AppSettings()).accentPreset,
+                    editorFont = (settings ?: AppSettings()).editorFont,
+                    userReduceMotion = (settings ?: AppSettings()).reduceMotion
                 ) {
-                    DonzyxAppRoot(startDestination = if (settings.onboardingCompleted) Routes.HOME else Routes.SPLASH)
+                    if (settings == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(DonzyxThemeTokens.colors.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = DonzyxThemeTokens.colors.accent)
+                        }
+                    } else {
+                        val hasSession = appContainer.keystore.hasActiveSession()
+                        val startDest = remember {
+                            when {
+                                !hasSession -> Routes.SPLASH
+                                settings.onboardingCompleted -> Routes.HOME
+                                else -> settings.currentOnboardingStep.route
+                            }
+                        }
+                        DonzyxAppRoot(startDestination = startDest)
+                    }
                 }
             }
         }
@@ -114,12 +136,12 @@ private fun DonzyxAppRoot(startDestination: String) {
         NavHost(
             navController = navController,
             startDestination = startDestination,
-            enterTransition = { fadeIn(tween(animMs)) + slideInHorizontally(tween(animMs)) { it / 12 } },
+            enterTransition = { fadeIn(tween(animMs)) + slideInHorizontally(tween(animMs)) { it / 14 } },
             exitTransition = { fadeOut(tween(animMs / 2)) },
             popEnterTransition = { fadeIn(tween(animMs)) },
-            popExitTransition = { fadeOut(tween(animMs / 2)) + slideOutHorizontally(tween(animMs)) { it / 12 } }
+            popExitTransition = { fadeOut(tween(animMs / 2)) + slideOutHorizontally(tween(animMs)) { it / 14 } }
         ) {
-            // Group A — Onboarding
+            // Group A — Onboarding (NO offline bypass!)
             composable(Routes.SPLASH) {
                 SplashScreen(
                     onGetStarted = { navController.navigate(Routes.auth("register")) },
@@ -134,7 +156,11 @@ private fun DonzyxAppRoot(startDestination: String) {
                 AuthScreen(
                     initialMode = mode,
                     onBack = { navController.popBackStack() },
-                    onAuthenticated = { navController.navigate(Routes.DIAGNOSTICS) },
+                    onAuthenticated = {
+                        navController.navigate(Routes.DIAGNOSTICS) {
+                            popUpTo(Routes.SPLASH) { inclusive = true }
+                        }
+                    },
                     onToast = showToast
                 )
             }
@@ -160,7 +186,7 @@ private fun DonzyxAppRoot(startDestination: String) {
             composable(Routes.INSTALL_LOGS) {
                 InstallLogsScreen(
                     onBack = { navController.popBackStack() },
-                    onContinue = { navController.navigate(Routes.PERMISSIONS) },
+                    onContinue = { navController.popBackStack() },
                     onToast = showToast
                 )
             }

@@ -1,61 +1,53 @@
 {
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "distros": [
     {
       "id": "ubuntu-24.04",
-      "name": "Ubuntu 24.04 LTS",
+      "name": "Ubuntu 24.04.5 LTS",
       "subtitle": "Recommended",
-      "badge": "Highly Recommended • Full toolchain",
-      "description": "Pre-configured package map for Node, PHP 8.2, Python 3.11+, GCC/G++, CMake, Gradle, and OpenJDK 17.",
+      "badge": "Recommended • Full toolchain",
+      "description": "Official Ubuntu Base 24.04.5 rootfs with APT support for GCC/G++, CMake, Python 3, pip, venv, Node.js, PHP 8.2+, SQLite, and Git.",
       "libc": "glibc",
-      "estimatedMb": 480,
+      "estimatedMb": 30,
       "recommended": true,
       "experimental": false,
       "warning": "",
-      "archUrl": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.1-base-arm64.tar.gz",
-      "sha256": ""
+      "archUrl": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+      "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
+      "armhfUrl": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-armhf.tar.gz",
+      "armhfSha256": "4fcee4d278f1c5232e085a021a85e4c6cef3853557a88d98ff380b5e5d5841bb"
     },
     {
       "id": "debian-12",
       "name": "Debian 12 Bookworm",
       "subtitle": "Stable",
-      "badge": "Lightweight & Stable",
-      "description": "Rock-solid core dev packages and fast APT package manager for web servers and scripting.",
+      "badge": "Stable • LXC arm64",
+      "description": "Official Debian 12 Bookworm container rootfs (tar.xz) with rock-solid APT packages for web, Python, and native dev.",
       "libc": "glibc",
-      "estimatedMb": 320,
+      "estimatedMb": 95,
       "recommended": false,
       "experimental": false,
       "warning": "",
-      "archUrl": "https://github.com/debuerreotype/docker-debian-artifacts/raw/dist-arm64v8/bookworm/slim/oci/blobs/sha256/rootfs.tar.gz",
-      "sha256": ""
+      "archUrl": "https://images.linuxcontainers.org/images/debian/bookworm/arm64/default/20261218_05:24/rootfs.tar.xz",
+      "sha256": "d5fe965b685b9abcb8948395d081260169066c435951cdadd07160cd310ac8b4",
+      "armhfUrl": "",
+      "armhfSha256": ""
     },
     {
       "id": "alpine-3.20",
-      "name": "Alpine Linux 3.20+",
+      "name": "Alpine Linux 3.20.3",
       "subtitle": "Minimal",
-      "badge": "Experimental • ~80-150 MB base",
-      "description": "Ultra-light container ideal for quick Python/Web tasks on low-storage phones.",
+      "badge": "Experimental • ~4 MB base",
+      "description": "Official ultra-light Alpine minirootfs ideal for quick Python/Web setups on low-storage devices.",
       "libc": "musl",
-      "estimatedMb": 95,
+      "estimatedMb": 4,
       "recommended": false,
       "experimental": true,
-      "warning": "Uses musl libc instead of glibc. Prebuilt Android/Gradle/Python wheels targeting glibc may fail to run.",
+      "warning": "Uses musl libc instead of glibc. Prebuilt Android/Gradle/Python wheels targeting glibc may fail.",
       "archUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.3-aarch64.tar.gz",
-      "sha256": ""
-    },
-    {
-      "id": "arch-arm",
-      "name": "Arch Linux ARM",
-      "subtitle": "Rolling",
-      "badge": "Rolling / Advanced",
-      "description": "Bleeding-edge compiler versions via pacman for experienced developers.",
-      "libc": "glibc",
-      "estimatedMb": 540,
-      "recommended": false,
-      "experimental": true,
-      "warning": "Rolling updates can occasionally break pinned toolchain versions.",
-      "archUrl": "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
-      "sha256": ""
+      "sha256": "041fa34a81788242df9e78fa69b97ab45b8ec47ddbf88864755610414a7bf3de",
+      "armhfUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/armv7/alpine-minirootfs-3.20.3-armv7.tar.gz",
+      "armhfSha256": "ea8823fb4c4cf5f71f1d180e47904fb36ae74d3ded06c980230116b129fc5f07"
     }
   ]
 }

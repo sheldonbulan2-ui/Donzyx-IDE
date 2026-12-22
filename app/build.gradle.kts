@@ -12,10 +12,10 @@ android {
 
     defaultConfig {
         applicationId = "com.donzyx.ide"
-        minSdk = 28
+        minSdk = 26
         targetSdk = 35
-        versionCode = 1084
-        versionName = "1.4.2-stable"
+        versionCode = 1085
+        versionName = "1.4.3-stable"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -103,6 +103,8 @@ dependencies {
     implementation(libs.okhttp.sse)
     implementation(libs.zxing.core)
     implementation(libs.sora.editor)
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

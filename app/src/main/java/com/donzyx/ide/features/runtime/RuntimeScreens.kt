@@ -110,7 +110,12 @@ fun ApkBuilderScreen(
     val apkOutput = remember(project) {
         project?.let { File(container.prootRuntime.buildOutputsDir, "${it.name}-debug.apk") }
     }
-    val rootFsReady = container.prootRuntime.isRootFsReady("ubuntu-24.04")
+    val rootFsReady = container.prootRuntime.isRootFsVerified("ubuntu-24.04") ||
+        container.prootRuntime.isRootFsVerified("debian-12") ||
+        container.prootRuntime.isRootFsVerified("alpine-3.20")
+    val scope = rememberCoroutineScope()
+    var cloudRepo by remember { mutableStateOf("") }
+    var triggeringCloud by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(title = "APK Builder & Compiler", onBack = onBack)
@@ -155,11 +160,28 @@ fun ApkBuilderScreen(
                     detail = "PRoot Linux RootFS with OpenJDK 17 & Android SDK CLI tools is not installed yet. Switch to Cloud Build (GitHub Actions) or install the RootFS from Setup/About."
                 )
             }
-            if (buildMode == "Cloud Build" && ghToken.isNullOrBlank()) {
-                DonzyxErrorBanner(
-                    message = "GitHub Token Not Configured",
-                    detail = "Cloud APK Build uses GitHub Actions workflow dispatch. Add a GitHub PAT in Settings > API Keys to trigger remote builds."
-                )
+            if (buildMode == "Cloud Build") {
+                if (ghToken.isNullOrBlank()) {
+                    DonzyxErrorBanner(
+                        message = "GitHub Token Not Configured",
+                        detail = "Cloud APK Build uses GitHub Actions workflow dispatch. Add a GitHub PAT in Settings > API Keys to trigger remote builds."
+                    )
+                } else {
+                    DonzyxTextField(value = cloudRepo, onValueChange = { cloudRepo = it }, label = "GitHub Repo (owner/repo)", placeholder = "username/my-android-app")
+                    DonzyxButton(
+                        text = "Dispatch GitHub Actions Build",
+                        loading = triggeringCloud,
+                        onClick = {
+                            triggeringCloud = true
+                            scope.launch {
+                                val res = container.cloudBuild.triggerWorkflowDispatch(ghToken, cloudRepo.trim())
+                                triggeringCloud = false
+                                onToast(res.getOrElse { it.message ?: "Failed" }, res.isFailure)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
@@ -603,7 +625,7 @@ fun TerminalScreen(
                 .padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("ls -la", "pwd", "uname -a", "getprop ro.product.model", "clear").forEach { cmd ->
+            listOf("ls -la", "pwd", "uname -a", "clear").forEach { cmd ->
                 Surface(
                     shape = RoundedCornerShape(DonzyxRadii.sm),
                     color = c.surfaceElevated,
@@ -613,6 +635,16 @@ fun TerminalScreen(
                     }
                 ) {
                     Text(cmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+            if (activeTab.running) {
+                Surface(
+                    shape = RoundedCornerShape(DonzyxRadii.sm),
+                    color = c.errorContainer,
+                    border = BorderStroke(1.dp, c.error),
+                    modifier = Modifier.clickable { container.terminalManager.cancelRunning(activeTab.id) }
+                ) {
+                    Text("Ctrl+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
             if (activeTab.id == "errors") {

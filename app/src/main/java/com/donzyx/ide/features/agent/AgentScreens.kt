@@ -1,15 +1,23 @@
 package com.donzyx.ide.features.agent
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,18 +34,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
@@ -47,12 +55,13 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
@@ -65,6 +74,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,11 +89,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.donzyx.ide.LocalAppContainer
+import com.donzyx.ide.core.data.datastore.AppSettings
 import com.donzyx.ide.core.data.database.ChatMessageEntity
 import com.donzyx.ide.core.data.database.CustomApiProviderEntity
+import com.donzyx.ide.core.data.database.DiffSnapshotEntity
 import com.donzyx.ide.core.data.manifests.FreeModelEntry
 import com.donzyx.ide.core.data.manifests.LocalModelEntry
+import com.donzyx.ide.core.security.KeystoreManager
+import com.donzyx.ide.core.security.PathSandbox
 import com.donzyx.ide.core.ui.animations.VoiceWaveformCanvas
 import com.donzyx.ide.core.ui.components.ButtonVariant
 import com.donzyx.ide.core.ui.components.DonzyxBadge
@@ -93,15 +109,19 @@ import com.donzyx.ide.core.ui.components.DonzyxErrorBanner
 import com.donzyx.ide.core.ui.components.DonzyxLogoMark
 import com.donzyx.ide.core.ui.components.DonzyxTextField
 import com.donzyx.ide.core.ui.components.DonzyxTopBar
-import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
+import com.donzyx.ide.engine.ai.AiAgentOrchestrator
 import com.donzyx.ide.engine.ai.AiRequestConfig
 import com.donzyx.ide.engine.ai.DiffEngine
 import com.donzyx.ide.engine.ai.DiffLineKind
+import com.donzyx.ide.engine.ai.ImageAttachment
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 
@@ -113,32 +133,69 @@ fun AiChatScreen(
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings by container.settingsStore.settings.collectAsState(
-        initial = com.donzyx.ide.core.data.datastore.AppSettings()
-    )
+    val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
     val threadId = "default-thread"
     val messages by container.database.chatDao().observeMessages(threadId).collectAsState(initial = emptyList())
     val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
+    val llamaState by container.localLlama.state.collectAsState()
+
     var freeModels by remember { mutableStateOf<List<FreeModelEntry>>(emptyList()) }
     var localModels by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
-
     var prompt by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var errorBanner by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
+    val pendingImages = remember { mutableStateListOf<ImageAttachment>() }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(Unit) {
         freeModels = container.manifestRepo.loadFreeModels().models
         localModels = container.manifestRepo.loadLocalModels().models
     }
 
+    fun attachFromUri(uri: Uri, label: String) {
+        scope.launch {
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { ins ->
+                        val bmp = BitmapFactory.decodeStream(ins) ?: return@runCatching null
+                        val scaled = if (bmp.width > 1280) {
+                            val ratio = 1280f / bmp.width
+                            android.graphics.Bitmap.createScaledBitmap(bmp, 1280, (bmp.height * ratio).toInt(), true)
+                        } else bmp
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, out)
+                        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    }
+                }.getOrNull()
+            }
+            if (encoded != null) {
+                pendingImages.add(ImageAttachment("image/jpeg", encoded, label))
+                onToast("Attached image ($label)", false)
+            } else {
+                onToast("Could not decode image", true)
+            }
+        }
+    }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) attachFromUri(uri, "gallery")
+    }
+    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCameraUri
+        if (ok && uri != null) attachFromUri(uri, "camera")
+    }
+
     fun sendMessage() {
         val text = prompt.trim()
         if (text.isEmpty() || sending) return
+        val imagesSnapshot = pendingImages.toList()
         prompt = ""
+        pendingImages.clear()
         errorBanner = null
         sending = true
         streamingText = ""
@@ -147,19 +204,42 @@ fun AiChatScreen(
             container.database.chatDao().upsertMessage(
                 ChatMessageEntity(UUID.randomUUID().toString(), threadId, "user", text)
             )
+            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim().orEmpty()
             val freeMatch = freeModels.firstOrNull { it.id == settings.activeModelId }
             val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
-            val endpoint = customMatch?.baseUrl?.let { if (it.endsWith("/chat/completions")) it else "${it.trimEnd('/')}/chat/completions" }
-                ?: freeMatch?.endpoint
-                ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            val apiKey = customMatch?.let { container.keystore.getApiKey(it.id) }
-                ?: container.keystore.getApiKey(settings.activeModelId)
-                ?: container.keystore.getApiKey(freeMatch?.provider?.lowercase().orEmpty())
+
+            val endpoint: String
+            val protocol: String
+            val apiKey: String?
+            when {
+                llamaState.serverRunning && settings.activeModelId.startsWith("qwen2.5-coder") -> {
+                    endpoint = llamaState.endpointUrl
+                    protocol = "OPENAI_COMPAT"
+                    apiKey = null
+                }
+                customMatch != null -> {
+                    endpoint = customMatch.baseUrl
+                    protocol = customMatch.protocol
+                    apiKey = container.keystore.getApiKey(customMatch.id)
+                }
+                relayUrl.isNotBlank() -> {
+                    endpoint = relayUrl
+                    protocol = "OPENAI_COMPAT"
+                    apiKey = null
+                }
+                else -> {
+                    endpoint = freeMatch?.endpoint ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                    protocol = "OPENAI_COMPAT"
+                    apiKey = container.keystore.getApiKey(settings.activeModelId)
+                        ?: container.keystore.getApiKey(freeMatch?.provider?.lowercase().orEmpty())
+                }
+            }
 
             val history = messages.takeLast(10).map { it.role to it.content } + ("user" to text)
             val res = container.aiRouter.sendChat(
-                config = AiRequestConfig(endpoint = endpoint, modelId = settings.activeModelId, apiKey = apiKey),
+                config = AiRequestConfig(endpoint = endpoint, modelId = settings.activeModelId, apiKey = apiKey, protocol = protocol),
                 history = history,
+                images = imagesSnapshot,
                 onStreamToken = { tok -> streamingText += tok }
             )
             sending = false
@@ -200,9 +280,9 @@ fun AiChatScreen(
 
         errorBanner?.let {
             DonzyxErrorBanner(
-                message = "AI Provider Not Ready",
+                message = "AI Request Failed",
                 detail = it,
-                retryLabel = "Configure API Keys",
+                retryLabel = "Configure API Keys / Relay",
                 onRetry = { onNavigate(Routes.API_KEYS) },
                 modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)
             )
@@ -222,14 +302,14 @@ fun AiChatScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Ask to scaffold code, explain errors, or generate edits. Configure a free-tier API key (Gemini, OpenRouter, Groq, Cerebras) or local LAN Ollama server in Model Picker > Configure API Keys.",
+                            "Supports OpenAI-compatible (OpenRouter, Groq, Cerebras, DeepSeek, Ollama), Google Gemini REST, Anthropic Messages API, Donzyx Free Relay Worker, and local .gguf models.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary
                         )
                         Spacer(Modifier.height(DonzyxSpacing.sm))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DonzyxButton("Select Model", variant = ButtonVariant.Secondary, onClick = { showModelSheet = true })
-                            DonzyxButton("API Keys", onClick = { onNavigate(Routes.API_KEYS) })
+                            DonzyxButton("API Keys & Relay", onClick = { onNavigate(Routes.API_KEYS) })
                         }
                     }
                 }
@@ -257,7 +337,7 @@ fun AiChatScreen(
                     DonzyxCard(modifier = Modifier.fillMaxWidth(0.92f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
-                            Text("Streaming response...", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                            Text("Streaming tokens...", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
                         }
                         if (streamingText.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -268,12 +348,17 @@ fun AiChatScreen(
             }
         }
 
-        // Floating input bar matching Reference (23)
+        if (pendingImages.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pendingImages.forEachIndexed { idx, img ->
+                    DonzyxBadge("${img.label} #${idx + 1}", color = c.info)
+                }
+                TextButton(onClick = { pendingImages.clear() }) { Text("Clear", color = c.error, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(c.surface)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -307,14 +392,13 @@ fun AiChatScreen(
         ModalBottomSheet(onDismissRequest = { showAttachSheet = false }, containerColor = c.surface) {
             Column(modifier = Modifier.padding(DonzyxSpacing.lg), verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)) {
                 Text("Attach to Chat", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
-                Text("Share context, code, or media with Donzyx AI", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                 val tiles = listOf(
-                    Triple("Take Photo", "Capture UI or whiteboard", Icons.Rounded.CameraAlt to Color(0xFF38BDF8)),
+                    Triple("Take Photo", "Capture UI or sketch", Icons.Rounded.CameraAlt to Color(0xFF38BDF8)),
                     Triple("Upload Images", "Screenshots or wireframes", Icons.Rounded.Image to Color(0xFF60A5FA)),
-                    Triple("Attach File", "Source, script, or JSON", Icons.Rounded.AttachFile to Color(0xFF34D399)),
-                    Triple("Project File", "Pick from active project", Icons.Rounded.Code to Color(0xFFA78BFA)),
-                    Triple("Voice Note", "Hands-free spoken prompt", Icons.Rounded.Mic to Color(0xFFFBBF24)),
-                    Triple("MCP Tool / Skill", "Invoke registered tool", Icons.Rounded.Extension to Color(0xFFF472B6))
+                    Triple("Project File", "Pick from workspace", Icons.Rounded.Code to Color(0xFFA78BFA)),
+                    Triple("Voice Coding", "Live speech input", Icons.Rounded.Mic to Color(0xFFFBBF24)),
+                    Triple("Attach File", "Source or JSON", Icons.Rounded.AttachFile to Color(0xFF34D399)),
+                    Triple("MCP Tools", "Inspect tool servers", Icons.Rounded.Extension to Color(0xFFF472B6))
                 )
                 tiles.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.md), modifier = Modifier.fillMaxWidth()) {
@@ -326,10 +410,19 @@ fun AiChatScreen(
                                 onClick = {
                                     showAttachSheet = false
                                     when (title) {
-                                        "Voice Note" -> onNavigate(Routes.VOICE_MODE)
-                                        "Project File" -> onNavigate(Routes.explorer("active"))
-                                        "MCP Tool / Skill" -> onNavigate(Routes.MCP_SERVERS)
-                                        else -> onToast("$title picker ready — select file in Explorer", false)
+                                        "Take Photo" -> {
+                                            runCatching {
+                                                val photoDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                                val photoFile = File(photoDir, "capture_${System.currentTimeMillis()}.jpg")
+                                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                                                pendingCameraUri = uri
+                                                takePhotoLauncher.launch(uri)
+                                            }.onFailure { onToast("Camera unavailable: ${it.message}", true) }
+                                        }
+                                        "Upload Images" -> pickImageLauncher.launch("image/*")
+                                        "Voice Coding" -> onNavigate(Routes.VOICE_MODE)
+                                        "Project File", "Attach File" -> onNavigate(Routes.explorer("active"))
+                                        "MCP Tools" -> onNavigate(Routes.MCP_SERVERS)
                                     }
                                 }
                             ) {
@@ -353,7 +446,7 @@ fun AiChatScreen(
                 verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)
             ) {
                 Text("Select AI Model", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
-                Text("CLOUD AI MODELS (FREE-TIER KEY REQUIRED)", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                Text("CLOUD MODELS (FREE RELAY OR BYOK KEY)", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
                 freeModels.forEach { m ->
                     val selected = m.id == settings.activeModelId
                     DonzyxCard(
@@ -365,14 +458,10 @@ fun AiChatScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = {
-                                    scope.launch { container.settingsStore.setActiveModel(m.id, m.name) }
-                                    showModelSheet = false
-                                },
-                                colors = RadioButtonDefaults.colors(selectedColor = c.accent)
-                            )
+                            RadioButton(selected = selected, onClick = {
+                                scope.launch { container.settingsStore.setActiveModel(m.id, m.name) }
+                                showModelSheet = false
+                            }, colors = RadioButtonDefaults.colors(selectedColor = c.accent))
                             Column(Modifier.weight(1f)) {
                                 Text(m.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                                 Text(m.description, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
@@ -380,26 +469,66 @@ fun AiChatScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text("LOCAL OFFLINE MODELS (.GGUF)", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+
+                Spacer(Modifier.height(6.dp))
+                Text("LOCAL GGUF MODELS (HUGGING FACE DOWNLOAD)", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
                 localModels.forEach { lm ->
+                    val downloaded = container.localLlama.isDownloaded(lm)
+                    val isDl = llamaState.downloadingModelId == lm.id
                     DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(lm.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                                Text("${lm.sizeMb} MB • ${lm.recommendedRamGb} GB RAM recommended", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                Text("${lm.sizeMb} MB • ${lm.recommendedRamGb} GB RAM rec.", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
                             }
-                            DonzyxBadge("Offline", color = c.info)
+                            if (downloaded) {
+                                IconButton(onClick = {
+                                    container.localLlama.deleteModel(lm)
+                                    onToast("Deleted ${lm.id}.gguf", false)
+                                }) { Icon(Icons.Rounded.Delete, "Delete GGUF", tint = c.error) }
+                            }
+                        }
+                        if (isDl) {
+                            val frac = llamaState.downloadProgress?.let {
+                                if (it.totalBytes > 0) it.bytesRead.toFloat() / it.totalBytes else 0f
+                            } ?: 0f
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(progress = { frac }, color = c.accent, modifier = Modifier.fillMaxWidth())
+                            Text(
+                                "${(llamaState.downloadProgress?.bytesRead ?: 0L) / (1024 * 1024)} MB / ${lm.sizeMb} MB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.textMuted
+                            )
+                        } else {
+                            Spacer(Modifier.height(6.dp))
+                            DonzyxButton(
+                                text = if (downloaded) "Start Local Server" else "Download .gguf (${lm.sizeMb} MB)",
+                                variant = ButtonVariant.Secondary,
+                                leadingIcon = Icons.Rounded.Download,
+                                onClick = {
+                                    scope.launch {
+                                        if (downloaded) {
+                                            val res = container.localLlama.startServer(lm)
+                                            if (res.isSuccess) container.settingsStore.setActiveModel(lm.id, lm.name)
+                                            onToast(res.getOrElse { it.message ?: "Failed" }, res.isFailure)
+                                        } else {
+                                            val res = container.localLlama.downloadModel(lm)
+                                            onToast(if (res.isSuccess) "Downloaded ${lm.name}" else "Download failed: ${res.exceptionOrNull()?.message}", res.isFailure)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
                 Spacer(Modifier.height(DonzyxSpacing.sm))
                 Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm), modifier = Modifier.fillMaxWidth()) {
-                    DonzyxButton("Configure API Keys", variant = ButtonVariant.Secondary, onClick = {
+                    DonzyxButton("API Keys & Relay", variant = ButtonVariant.Secondary, onClick = {
                         showModelSheet = false
                         onNavigate(Routes.API_KEYS)
                     }, modifier = Modifier.weight(1f))
-                    DonzyxButton("Done", onClick = { showModelSheet = false }, modifier = Modifier.weight(1f))
+                    DonzyxButton("Close", onClick = { showModelSheet = false }, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(DonzyxSpacing.lg))
             }
@@ -416,22 +545,86 @@ fun AiAgentScreen(
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
+    val scope = rememberCoroutineScope()
     val snapshots by container.database.diffSnapshotDao().observeAll().collectAsState(initial = emptyList())
-    val settings by container.settingsStore.settings.collectAsState(
-        initial = com.donzyx.ide.core.data.datastore.AppSettings()
-    )
+    val projects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+    val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
+    val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
+
     var thinkingExpanded by remember { mutableStateOf(false) }
+    var goalPrompt by remember { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    var agentLog by remember { mutableStateOf("") }
+
+    fun runAgent() {
+        val proj = projects.firstOrNull { it.id == settings.activeProjectId } ?: projects.firstOrNull()
+        if (proj == null) {
+            onToast("Create a project first", true)
+            return
+        }
+        val task = goalPrompt.trim()
+        if (task.isEmpty() || running) return
+        running = true
+        agentLog = "Dispatching autonomous prompt to ${settings.activeModelName}..."
+
+        scope.launch {
+            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim().orEmpty()
+            val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
+            val endpoint = customMatch?.baseUrl ?: relayUrl.ifBlank { "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" }
+            val apiKey = customMatch?.let { container.keystore.getApiKey(it.id) } ?: container.keystore.getApiKey(settings.activeModelId)
+            val root = File(proj.rootPath)
+            val fileList = root.walkTopDown().maxDepth(2).filter { it.isFile }.map { it.relativeTo(root).path }.take(30).joinToString(", ")
+
+            val res = container.aiRouter.sendChat(
+                config = AiRequestConfig(
+                    endpoint = endpoint,
+                    modelId = settings.activeModelId,
+                    apiKey = apiKey,
+                    protocol = customMatch?.protocol ?: "OPENAI_COMPAT",
+                    systemPrompt = AiAgentOrchestrator.buildAgentSystemPrompt(proj.name, proj.stack)
+                ),
+                history = listOf("user" to "Project files: $fileList\nTask: $task")
+            )
+            running = false
+            res.onSuccess { reply ->
+                val calls = AiAgentOrchestrator.parseToolCalls(reply.content)
+                var createdDiffs = 0
+                calls.forEach { call ->
+                    if (call.tool == "write_file" || call.tool == "replace_in_file") {
+                        runCatching {
+                            val targetFile = PathSandbox.resolveSafe(root, call.path)
+                            val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
+                            val proposed = if (call.tool == "write_file") call.content else original.replace(call.target, call.replacement)
+                            container.database.diffSnapshotDao().upsert(
+                                DiffSnapshotEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    projectId = proj.id,
+                                    filePath = call.path,
+                                    originalContent = original,
+                                    proposedContent = proposed,
+                                    status = "PENDING",
+                                    summary = call.summary
+                                )
+                            )
+                            createdDiffs++
+                        }
+                    }
+                }
+                agentLog = "Parsed ${calls.size} tool call(s); created $createdDiffs pending diff snapshot(s).\n\n${reply.content.take(500)}"
+                if (createdDiffs > 0) onToast("Generated $createdDiffs diff snapshot(s) for review", false)
+            }.onFailure { err ->
+                agentLog = "Agent error: ${err.message}"
+                onToast(err.message ?: "Agent failed", true)
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(title = "AI Autonomous Agent", subtitle = settings.activeModelName, onBack = onBack)
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(DonzyxSpacing.lg),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(DonzyxSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
-            // Collapsible Thinking block
             DonzyxCard(
                 modifier = Modifier.fillMaxWidth(),
                 borderColor = c.info.copy(alpha = 0.45f),
@@ -440,12 +633,12 @@ fun AiAgentScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.info, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Agent Thinking & Planning", style = MaterialTheme.typography.titleSmall, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    Text("Tool Calling Protocol", style = MaterialTheme.typography.titleSmall, color = c.textPrimary, modifier = Modifier.weight(1f))
                     Icon(if (thinkingExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = c.textSecondary)
                 }
                 AnimatedVisibility(visible = thinkingExpanded) {
                     Text(
-                        "Tool registry ready: list_directory, read_file, write_file, replace_in_file, delete_file, grep_search, execute_shell, invoke_mcp_tool, trigger_build. Every write generates a rollback snapshot in Room and requires human approval unless Auto-Approve is enabled.",
+                        "Supported sandboxed tools: list_directory, read_file, write_file, replace_in_file, execute_shell. Every write creates a Room rollback snapshot requiring explicit Approve & Apply.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                         modifier = Modifier.padding(top = 8.dp)
@@ -453,38 +646,38 @@ fun AiAgentScreen(
                 }
             }
 
-            DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Execution Status", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Connect an API key (Gemini, OpenRouter, Groq, or LAN Ollama) to dispatch live multi-step autonomous plans. Pending diffs appear below for Approve & Apply / Reject.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.textSecondary
-                )
+            DonzyxTextField(
+                value = goalPrompt,
+                onValueChange = { goalPrompt = it },
+                label = "Agent Task",
+                placeholder = "e.g., Add a dark status footer to index.php",
+                singleLine = false,
+                maxLines = 3
+            )
+            DonzyxButton("Run Autonomous Agent", loading = running, onClick = ::runAgent, modifier = Modifier.fillMaxWidth())
+
+            if (agentLog.isNotBlank()) {
+                DonzyxCard(backgroundColor = c.terminalBackground, modifier = Modifier.fillMaxWidth()) {
+                    Text(agentLog, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary)
+                }
             }
 
             Text("Workspace Diff Snapshots (${snapshots.size})", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-            if (snapshots.isEmpty()) {
-                DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("No pending diffs yet. Ask Donzyx AI to modify a project file or create a diff review snapshot.", style = MaterialTheme.typography.bodySmall, color = c.textMuted)
+            snapshots.forEach { snap ->
+                val statusColor = when (snap.status) {
+                    "APPLIED" -> c.success
+                    "REJECTED" -> c.error
+                    "REVERTED" -> c.warning
+                    else -> c.info
                 }
-            } else {
-                snapshots.forEach { snap ->
-                    val statusColor = when (snap.status) {
-                        "APPLIED" -> c.success
-                        "REJECTED" -> c.error
-                        "REVERTED" -> c.warning
-                        else -> c.info
+                DonzyxCard(modifier = Modifier.fillMaxWidth(), onClick = { onOpenDiff(snap.id) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(snap.filePath, style = MaterialTheme.typography.titleSmall, color = c.textPrimary, modifier = Modifier.weight(1f))
+                        DonzyxBadge(snap.status, color = statusColor)
                     }
-                    DonzyxCard(modifier = Modifier.fillMaxWidth(), onClick = { onOpenDiff(snap.id) }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(snap.filePath, style = MaterialTheme.typography.titleSmall, color = c.textPrimary, modifier = Modifier.weight(1f))
-                            DonzyxBadge(snap.status, color = statusColor)
-                        }
-                        if (snap.summary.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(snap.summary, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                        }
+                    if (snap.summary.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(snap.summary, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                     }
                 }
             }
@@ -518,7 +711,7 @@ fun DiffViewerScreen(
                 DonzyxCard {
                     Text("No diff snapshots recorded yet.", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("Proposed edits from Donzyx AI will show line-numbered additions (+) and removals (-) here with Approve & Apply and rollback support.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                    Text("Run AI Autonomous Agent to propose file edits with Approve/Reject and atomic rollback snapshots.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                 }
             }
         } else {
@@ -618,12 +811,10 @@ fun VoiceCodingScreen(
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     val context = LocalContext.current
-    val settings by container.settingsStore.settings.collectAsState(
-        initial = com.donzyx.ide.core.data.datastore.AppSettings()
-    )
+    val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
     var listening by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
-    var transcript by remember { mutableStateOf("Tap the microphone button to start speaking a coding prompt.") }
+    var transcript by remember { mutableStateOf("Tap the microphone button to speak a coding prompt.") }
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
     }
@@ -632,9 +823,9 @@ fun VoiceCodingScreen(
         onDispose { recognizer?.destroy() }
     }
 
-    fun startListening() {
+    fun startSpeechInternal() {
         if (recognizer == null) {
-            onToast("Speech recognition not available on this device", true)
+            onToast("Speech recognition service unavailable on this device", true)
             return
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
@@ -658,36 +849,36 @@ fun VoiceCodingScreen(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
-        runCatching { recognizer.startListening(intent) }.onFailure { onToast("Grant Microphone permission first", true) }
+        runCatching { recognizer.startListening(intent) }.onFailure { onToast("Unable to start voice recognition", true) }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().background(c.background),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startSpeechInternal() else onToast("Microphone permission denied", true)
+    }
+
+    fun startListening() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startSpeechInternal()
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(c.background), horizontalAlignment = Alignment.CenterHorizontally) {
         DonzyxTopBar(title = "Voice Coding Mode", subtitle = settings.activeModelName, onBack = onBack)
         Spacer(Modifier.weight(1f))
         Box(
             modifier = Modifier
-                .size(168.dp)
+                .size(164.dp)
                 .clip(CircleShape)
-                .border(
-                    width = 3.dp,
-                    brush = Brush.linearGradient(listOf(c.accent, Color(0xFF06B6D4))),
-                    shape = CircleShape
-                )
+                .border(3.dp, Brush.linearGradient(listOf(c.accent, Color(0xFF06B6D4))), CircleShape)
                 .background(c.surface),
             contentAlignment = Alignment.Center
-        ) {
-            DonzyxLogoMark(size = 76.dp)
-        }
+        ) { DonzyxLogoMark(size = 76.dp) }
         Spacer(Modifier.height(DonzyxSpacing.md))
         Text(if (listening) "Listening..." else "Ready", style = MaterialTheme.typography.headlineSmall, color = c.info)
         Spacer(Modifier.height(DonzyxSpacing.md))
-        VoiceWaveformCanvas(
-            isActive = listening && !muted,
-            modifier = Modifier.fillMaxWidth().height(92.dp).padding(horizontal = DonzyxSpacing.lg)
-        )
+        VoiceWaveformCanvas(isActive = listening && !muted, modifier = Modifier.fillMaxWidth().height(92.dp).padding(horizontal = DonzyxSpacing.lg))
         Spacer(Modifier.height(DonzyxSpacing.md))
         DonzyxCard(modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.lg)) {
             Text("\"$transcript\"", style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic), color = c.textPrimary)
@@ -721,42 +912,67 @@ fun ApiKeysScreen(
     val providers by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
 
     var showAdd by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("OpenRouter Free") }
-    var baseUrl by remember { mutableStateOf("https://openrouter.ai/api/v1") }
-    var modelId by remember { mutableStateOf("deepseek/deepseek-r1:free") }
+    var name by remember { mutableStateOf("Google Gemini Free") }
+    var baseUrl by remember { mutableStateOf("https://generativelanguage.googleapis.com") }
+    var modelId by remember { mutableStateOf("gemini-2.5-flash") }
+    var protocol by remember { mutableStateOf("GEMINI_REST") }
     var apiKeyInput by remember { mutableStateOf("") }
-    var githubPat by remember { mutableStateOf(container.keystore.getString(com.donzyx.ide.core.security.KeystoreManager.KEY_GITHUB_TOKEN).orEmpty()) }
+    var relayUrl by remember { mutableStateOf(container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL).orEmpty()) }
+    var githubPat by remember { mutableStateOf(container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN).orEmpty()) }
     var testingId by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = "API Keys & Endpoints",
+            title = "API Keys, Relay & Git",
             subtitle = "Encrypted via Android Keystore (AES-256-GCM)",
             onBack = onBack,
-            actions = {
-                IconButton(onClick = { showAdd = true }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add Provider", tint = c.accent)
-                }
-            }
+            actions = { IconButton(onClick = { showAdd = true }) { Icon(Icons.Rounded.Add, "Add Provider", tint = c.accent) } }
         )
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(DonzyxSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Donzyx Free Relay Proxy URL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text("Deploy server/donzyx-free-relay/ to Cloudflare Workers and paste its HTTPS URL here.", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                Spacer(Modifier.height(6.dp))
+                DonzyxTextField(value = relayUrl, onValueChange = { relayUrl = it }, label = "Relay Endpoint URL", placeholder = "https://donzyx-free-relay.your-name.workers.dev")
+                Spacer(Modifier.height(8.dp))
+                DonzyxButton("Save Relay URL", variant = ButtonVariant.Secondary, onClick = {
+                    container.keystore.putString(KeystoreManager.KEY_FREE_RELAY_URL, relayUrl.trim())
+                    onToast("Relay URL saved", false)
+                })
+            }
+
+            DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Text("GitHub PAT (Cloud APK Build & Git)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 Spacer(Modifier.height(6.dp))
-                DonzyxTextField(
-                    value = githubPat,
-                    onValueChange = { githubPat = it },
-                    label = "GitHub Personal Access Token",
-                    visualTransformation = PasswordVisualTransformation()
-                )
+                DonzyxTextField(value = githubPat, onValueChange = { githubPat = it }, label = "GitHub PAT", visualTransformation = PasswordVisualTransformation())
                 Spacer(Modifier.height(8.dp))
-                DonzyxButton("Save Token", onClick = {
-                    container.keystore.putString(com.donzyx.ide.core.security.KeystoreManager.KEY_GITHUB_TOKEN, githubPat.trim())
+                DonzyxButton("Save GitHub PAT", onClick = {
+                    container.keystore.putString(KeystoreManager.KEY_GITHUB_TOKEN, githubPat.trim())
                     onToast("GitHub token saved encrypted", false)
                 })
+            }
+
+            Text("One-Tap Provider Presets", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple("Gemini Free", "https://generativelanguage.googleapis.com", "gemini-2.5-flash" to "GEMINI_REST"),
+                    Triple("Groq Free", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile" to "OPENAI_COMPAT"),
+                    Triple("OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-r1:free" to "OPENAI_COMPAT"),
+                    Triple("Anthropic", "https://api.anthropic.com", "claude-3-5-sonnet-latest" to "ANTHROPIC"),
+                    Triple("LAN Ollama", "http://192.168.1.100:11434/v1", "qwen2.5-coder:7b" to "OPENAI_COMPAT")
+                ).forEach { (pName, pUrl, pair) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            name = pName; baseUrl = pUrl; modelId = pair.first; protocol = pair.second; showAdd = true
+                        },
+                        label = { Text(pName) }
+                    )
+                }
             }
 
             providers.forEach { p ->
@@ -764,12 +980,12 @@ fun ApiKeysScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(p.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                            Text("${p.modelId} • ${p.baseUrl}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
-                            Text("Status: ${p.lastTestStatus}", style = MaterialTheme.typography.labelSmall, color = if (p.lastTestStatus.startsWith("Connected")) c.success else c.textMuted)
+                            Text("${p.protocol} • ${p.modelId}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                            Text("Status: ${p.lastTestStatus}", style = MaterialTheme.typography.labelSmall, color = if (p.lastTestStatus.startsWith("HTTP 2")) c.success else c.textMuted)
                         }
-                        IconButton(onClick = {
-                            scope.launch { container.database.customApiProviderDao().deleteById(p.id) }
-                        }) { Icon(Icons.Rounded.Delete, "Delete", tint = c.error) }
+                        IconButton(onClick = { scope.launch { container.database.customApiProviderDao().deleteById(p.id) } }) {
+                            Icon(Icons.Rounded.Delete, "Delete", tint = c.error)
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -780,11 +996,10 @@ fun ApiKeysScreen(
                             onClick = {
                                 testingId = p.id
                                 scope.launch {
-                                    val ep = if (p.baseUrl.endsWith("/chat/completions")) p.baseUrl else "${p.baseUrl.trimEnd('/')}/chat/completions"
                                     val res = container.aiRouter.testConnection(
-                                        AiRequestConfig(ep, p.modelId, container.keystore.getApiKey(p.id))
+                                        AiRequestConfig(p.baseUrl, p.modelId, container.keystore.getApiKey(p.id), p.protocol)
                                     )
-                                    val status = res.getOrElse { "Failed: ${it.message?.take(60)}" }
+                                    val status = res.getOrElse { "Failed: ${it.message?.take(80)}" }
                                     container.database.customApiProviderDao().upsert(p.copy(lastTestStatus = status))
                                     testingId = null
                                     onToast(status, res.isFailure)
@@ -799,18 +1014,13 @@ fun ApiKeysScreen(
                     }
                 }
             }
-            if (providers.isEmpty()) {
-                DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("No custom BYOK endpoints yet. Tap + above to add OpenAI, Gemini, OpenRouter, Groq, Anthropic, or LAN Ollama.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                }
-            }
         }
     }
 
     if (showAdd) {
         AlertDialog(
             onDismissRequest = { showAdd = false },
-            title = { Text("Add API Provider") },
+            title = { Text("Add AI Provider ($protocol)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DonzyxTextField(value = name, onValueChange = { name = it }, label = "Provider Name")
@@ -825,7 +1035,7 @@ fun ApiKeysScreen(
                     if (apiKeyInput.isNotBlank()) container.keystore.putApiKey(id, apiKeyInput)
                     scope.launch {
                         container.database.customApiProviderDao().upsert(
-                            CustomApiProviderEntity(id, name.trim(), baseUrl.trim(), modelId.trim())
+                            CustomApiProviderEntity(id, name.trim(), baseUrl.trim(), modelId.trim(), protocol)
                         )
                         showAdd = false
                         apiKeyInput = ""

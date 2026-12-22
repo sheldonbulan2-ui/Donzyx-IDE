@@ -12,3 +12,5 @@
 *.keystore
 *.jks
 google-services.json
+
+.vercel

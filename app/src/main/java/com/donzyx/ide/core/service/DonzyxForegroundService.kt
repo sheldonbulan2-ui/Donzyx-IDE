@@ -11,12 +11,14 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.donzyx.ide.R
 import com.donzyx.ide.core.logging.DonzyxLogger
 
 /**
- * Foreground service keeping long-running downloads, local web servers,
- * PRoot installs, and builds alive with a partial WakeLock.
+ * Foreground service keeping long-running Linux RootFS downloads, apt/apk installs,
+ * local web servers, and builds alive with a partial WakeLock.
+ * Fully compatible with Android 8.0–15 (API 26–35) via ServiceCompat.startForeground.
  */
 class DonzyxForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -32,7 +34,7 @@ class DonzyxForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 releaseWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -42,10 +44,14 @@ class DonzyxForegroundService : Service() {
                 val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
                 acquireWakeLock()
                 val notification = buildNotification(title, text, progress)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
+                try {
+                    val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    } else 0
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+                } catch (e: Exception) {
+                    DonzyxLogger.error("SYS", "startForeground failed cleanly on API ${Build.VERSION.SDK_INT}", e)
+                    stopSelf()
                 }
             }
         }
@@ -70,10 +76,10 @@ class DonzyxForegroundService : Service() {
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "donzyx:task_wakelock").apply {
             setReferenceCounted(false)
-            acquire(30L * 60L * 1000L)
+            acquire(60L * 60L * 1000L)
         }
     }
 
@@ -100,29 +106,37 @@ class DonzyxForegroundService : Service() {
         const val EXTRA_PROGRESS = "extra_progress"
 
         fun ensureChannel(context: Context) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.notif_channel_tasks),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = context.getString(R.string.notif_channel_tasks_desc)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.notif_channel_tasks),
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = context.getString(R.string.notif_channel_tasks_desc)
+                    }
+                    nm.createNotificationChannel(channel)
                 }
-                nm.createNotificationChannel(channel)
             }
         }
 
         fun updateTask(context: Context, title: String, text: String, progress: Int = -1) {
             runCatching {
+                ensureChannel(context)
                 val intent = Intent(context, DonzyxForegroundService::class.java).apply {
                     action = ACTION_START_OR_UPDATE
                     putExtra(EXTRA_TITLE, title)
                     putExtra(EXTRA_TEXT, text)
                     putExtra(EXTRA_PROGRESS, progress)
                 }
-                context.startForegroundService(intent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure {
+                DonzyxLogger.warn("SYS", "Could not start foreground notification service: ${it.message}")
             }
         }
 

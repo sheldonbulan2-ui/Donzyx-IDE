@@ -546,9 +546,22 @@ fun DbAndGitScreen(
                 }
             }
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                val container = LocalAppContainer.current
+                val gitScope = rememberCoroutineScope()
+                var gitOutput by remember { mutableStateOf("Tap \"Run git status\" to inspect the active workspace.") }
                 Text("Git Source Control", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                Spacer(Modifier.height(4.dp))
-                Text("Requires PRoot Git binary or GitHub PAT configured in Settings > API Keys for remote push/pull.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                Spacer(Modifier.height(6.dp))
+                Text(gitOutput, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                Spacer(Modifier.height(8.dp))
+                DonzyxButton("Run git status", variant = ButtonVariant.Secondary, onClick = {
+                    gitScope.launch {
+                        val buf = StringBuilder()
+                        val exit = container.terminalManager.executeCommand("bash", "git status -s || git --version")
+                        val lines = container.terminalManager.tabs.value.firstOrNull { it.id == "bash" }?.lines?.takeLast(6).orEmpty()
+                        lines.forEach { buf.appendLine(it.text) }
+                        gitOutput = buf.toString().ifBlank { "Exit code $exit" }
+                    }
+                })
             }
         }
     }
@@ -566,7 +579,7 @@ fun AboutUpdatesScreen(
     val settings by container.settingsStore.settings.collectAsState(
         initial = com.donzyx.ide.core.data.datastore.AppSettings()
     )
-    val snap = remember { DeviceDiagnostics.scan(context, container.prootRuntime.isRootFsReady(settings.activeDistroId), container.deviceId) }
+    val snap = remember { DeviceDiagnostics.scan(context, container.prootRuntime.isRootFsVerified(settings.activeDistroId), container.deviceId) }
     var updates by remember { mutableStateOf<UpdatesManifest?>(null) }
     var checking by remember { mutableStateOf(false) }
 

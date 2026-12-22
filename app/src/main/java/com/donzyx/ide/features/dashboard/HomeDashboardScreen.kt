@@ -104,7 +104,7 @@ fun HomeDashboardScreen(
     val serverStatus by container.webServer.status.collectAsState()
 
     val snap = remember {
-        DeviceDiagnostics.scan(context, container.prootRuntime.isRootFsReady(settings.activeDistroId), container.deviceId)
+        DeviceDiagnostics.scan(context, container.prootRuntime.isRootFsVerified(settings.activeDistroId), container.deviceId)
     }
 
     ModalNavigationDrawer(
@@ -261,7 +261,7 @@ fun HomeDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PulsingStatusDot(
-                            color = if (container.prootRuntime.isRootFsReady(settings.activeDistroId)) c.success else c.info,
+                            color = if (container.prootRuntime.isRootFsVerified(settings.activeDistroId)) c.success else c.info,
                             size = 7.dp
                         )
                         Text(

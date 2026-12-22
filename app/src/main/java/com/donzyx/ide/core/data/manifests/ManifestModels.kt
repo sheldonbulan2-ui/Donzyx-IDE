@@ -41,7 +41,9 @@ data class DistroEntry(
     val experimental: Boolean = false,
     val warning: String = "",
     val archUrl: String = "",
-    val sha256: String = ""
+    val sha256: String = "",
+    val armhfUrl: String = "",
+    val armhfSha256: String = ""
 )
 
 @Serializable

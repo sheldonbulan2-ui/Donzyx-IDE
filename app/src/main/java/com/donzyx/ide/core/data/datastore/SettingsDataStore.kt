@@ -35,6 +35,17 @@ enum class EditorFont(val label: String) {
     SOURCE_CODE("Source Code Pro")
 }
 
+enum class OnboardingStep(val route: String) {
+    SPLASH("splash"),
+    AUTH("auth/register"),
+    DEVICE_CHECK("diagnostics"),
+    PERMISSIONS("permissions"),
+    DISTRO("distro"),
+    INSTALL("install"),
+    AI_SETUP("ai_setup"),
+    DASHBOARD("home")
+}
+
 @Immutable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -50,13 +61,16 @@ data class AppSettings(
     val showHiddenFiles: Boolean = false,
     val reduceMotion: Boolean = false,
     val autoApproveAgent: Boolean = false,
+    val autoSaveEditor: Boolean = false,
     val activeDistroId: String = "ubuntu-24.04",
     val activeModelId: String = "gemini-2.5-flash",
     val activeModelName: String = "Gemini 2.5 Flash",
     val activeProjectId: String? = null,
     val onboardingCompleted: Boolean = false,
+    val currentOnboardingStep: OnboardingStep = OnboardingStep.SPLASH,
     val environmentInstalled: Boolean = false,
     val displayName: String = "Developer",
+    val hasRegisteredAccount: Boolean = false,
     val biometricEnabled: Boolean = false,
     val lastUpdateCheckMs: Long = 0L
 )
@@ -76,14 +90,18 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val AUTO_APPROVE_AGENT = booleanPreferencesKey("auto_approve_agent")
+        val AUTO_SAVE_EDITOR = booleanPreferencesKey("auto_save_editor")
         val ACTIVE_DISTRO_ID = stringPreferencesKey("active_distro_id")
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         val ACTIVE_MODEL_NAME = stringPreferencesKey("active_model_name")
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val CURRENT_ONBOARDING_STEP = stringPreferencesKey("current_onboarding_step")
         val ENVIRONMENT_INSTALLED = booleanPreferencesKey("environment_installed")
         val DISPLAY_NAME = stringPreferencesKey("display_name")
+        val HAS_REGISTERED_ACCOUNT = booleanPreferencesKey("has_registered_account")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val LAST_UPDATE_CHECK_MS = stringPreferencesKey("last_update_check_ms")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -101,14 +119,20 @@ class SettingsDataStore(private val context: Context) {
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
             reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
             autoApproveAgent = prefs[Keys.AUTO_APPROVE_AGENT] ?: false,
+            autoSaveEditor = prefs[Keys.AUTO_SAVE_EDITOR] ?: false,
             activeDistroId = prefs[Keys.ACTIVE_DISTRO_ID] ?: "ubuntu-24.04",
             activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: "gemini-2.5-flash",
             activeModelName = prefs[Keys.ACTIVE_MODEL_NAME] ?: "Gemini 2.5 Flash",
             activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID],
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            currentOnboardingStep = prefs[Keys.CURRENT_ONBOARDING_STEP]
+                ?.let { runCatching { OnboardingStep.valueOf(it) }.getOrNull() }
+                ?: OnboardingStep.SPLASH,
             environmentInstalled = prefs[Keys.ENVIRONMENT_INSTALLED] ?: false,
             displayName = prefs[Keys.DISPLAY_NAME] ?: "Developer",
-            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false
+            hasRegisteredAccount = prefs[Keys.HAS_REGISTERED_ACCOUNT] ?: false,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS]?.toLongOrNull() ?: 0L
         )
     }
 
@@ -156,10 +180,21 @@ class SettingsDataStore(private val context: Context) {
             if (id == null) it.remove(Keys.ACTIVE_PROJECT_ID) else it[Keys.ACTIVE_PROJECT_ID] = id
         }
     }
-    suspend fun setOnboardingCompleted(done: Boolean) { context.dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = done } }
+    suspend fun setOnboardingStep(step: OnboardingStep) {
+        context.dataStore.edit { it[Keys.CURRENT_ONBOARDING_STEP] = step.name }
+    }
+    suspend fun setOnboardingCompleted(done: Boolean) {
+        context.dataStore.edit {
+            it[Keys.ONBOARDING_COMPLETED] = done
+            if (done) it[Keys.CURRENT_ONBOARDING_STEP] = OnboardingStep.DASHBOARD.name
+        }
+    }
     suspend fun setEnvironmentInstalled(done: Boolean) { context.dataStore.edit { it[Keys.ENVIRONMENT_INSTALLED] = done } }
     suspend fun setDisplayName(name: String) { context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().ifEmpty { "Developer" } } }
+    suspend fun setHasRegisteredAccount(registered: Boolean) { context.dataStore.edit { it[Keys.HAS_REGISTERED_ACCOUNT] = registered } }
     suspend fun setAutoApproveAgent(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_APPROVE_AGENT] = enabled } }
+    suspend fun setAutoSaveEditor(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_SAVE_EDITOR] = enabled } }
     suspend fun setBiometricEnabled(enabled: Boolean) { context.dataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled } }
     suspend fun setShowHiddenFiles(enabled: Boolean) { context.dataStore.edit { it[Keys.SHOW_HIDDEN_FILES] = enabled } }
+    suspend fun setLastUpdateCheckMs(ms: Long) { context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = ms.toString() } }
 }

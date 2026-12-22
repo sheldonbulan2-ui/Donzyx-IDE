@@ -16,6 +16,8 @@ biometric = "1.1.0"
 okhttp = "4.12.0"
 zxing = "3.5.3"
 soraEditor = "0.23.4"
+commonsCompress = "1.27.1"
+tukaaniXz = "1.10"
 desugarJdkLibs = "2.1.4"
 splashscreen = "1.0.1"
 junit = "4.13.2"
@@ -62,6 +64,8 @@ okhttp-sse = { group = "com.squareup.okhttp3", name = "okhttp-sse", version.ref 
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 sora-editor = { group = "io.github.Rosemoe.sora-editor", name = "editor", version.ref = "soraEditor" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "tukaaniXz" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

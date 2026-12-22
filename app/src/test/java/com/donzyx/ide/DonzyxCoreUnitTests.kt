@@ -9,8 +9,10 @@ import com.donzyx.ide.core.security.PathSandbox
 import com.donzyx.ide.core.security.SecretRedactor
 import com.donzyx.ide.core.state.OperationState
 import com.donzyx.ide.core.state.isActive
+import com.donzyx.ide.engine.ai.AiAgentOrchestrator
 import com.donzyx.ide.engine.ai.DiffEngine
 import com.donzyx.ide.engine.ai.DiffLineKind
+import com.donzyx.ide.engine.proot.RootFsExtractor
 import com.donzyx.ide.engine.builders.ApkScaffoldConfig
 import com.donzyx.ide.engine.builders.CppScaffoldConfig
 import com.donzyx.ide.engine.builders.ProjectScaffolder
@@ -124,12 +126,33 @@ class DonzyxCoreUnitTests {
     }
 
     @Test
+    fun agentOrchestrator_parsesRealToolCalls() {
+        val sample = """
+            Let me create the file:
+            ```donzyx_tool
+            {"tool":"write_file","path":"index.html","content":"<h1>Hi</h1>","summary":"Create page"}
+            ```
+        """.trimIndent()
+        val calls = AiAgentOrchestrator.parseToolCalls(sample)
+        assertEquals(1, calls.size)
+        assertEquals("write_file", calls.first().tool)
+        assertEquals("index.html", calls.first().path)
+    }
+
+    @Test
+    fun rootFsExtractor_rejectsCorruptedArchiveHeader() {
+        val fake = tempFolder.newFile("bad.tar.gz")
+        fake.writeText("NOT_A_GZIP_FILE_AT_ALL_01234567890123456789012345678901234567890123456789")
+        assertFalse(RootFsExtractor.isValidArchiveHeader(fake))
+    }
+
+    @Test
     fun bundledManifests_parseCleanly() {
         val json = Json { ignoreUnknownKeys = true }
         val base = File("src/main/assets/manifests")
         if (base.exists()) {
             assertTrue(json.decodeFromString(FreeModelsManifest.serializer(), File(base, "free_models_manifest.json").readText()).models.isNotEmpty())
-            assertTrue(json.decodeFromString(DistrosManifest.serializer(), File(base, "distros_manifest.json").readText()).distros.size == 4)
+            assertTrue(json.decodeFromString(DistrosManifest.serializer(), File(base, "distros_manifest.json").readText()).distros.size == 3)
             assertTrue(json.decodeFromString(LocalModelsManifest.serializer(), File(base, "local_models_manifest.json").readText()).models.isNotEmpty())
             assertTrue(json.decodeFromString(UpdatesManifest.serializer(), File(base, "updates_manifest.json").readText()).changelog.isNotEmpty())
         }

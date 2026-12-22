@@ -1,14 +1,16 @@
 {
-  "latestVersion": "1.4.2-stable",
-  "latestVersionCode": 1084,
+  "latestVersion": "1.4.3-stable",
+  "latestVersionCode": 1085,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-22",
-  "downloadUrl": "https://github.com/donzyx-ide/donzyx/releases/latest",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.3-debug.apk",
   "changelog": [
-    "Full Web, Android APK, Python, and C++ project wizards with live tree previews",
-    "On-device local HTTP preview server with LAN QR sharing and embedded WebView",
-    "Autonomous AI Agent with execution plans, approval cards, and unified diff rollback",
-    "MCP Servers manager (stdio/OpenCode/SSE/HTTP) and Skills & Plugins importer",
-    "Runtime-switchable Dark, OLED Black, Editorial Light, and System themes with 4 accents"
+    "Removed Continue Offline bypass; added real HTTP network authentication with loading overlay & error retry",
+    "Strict biometric gating (only after account registration + opt-in + API 26-35 safe check)",
+    "Bundled real Android PRoot binaries (libproot.so, libtalloc.so, libandroid-shmem.so, loaders) for arm64-v8a & armeabi-v7a",
+    "Real Ubuntu 24.04.5 / Debian 12 / Alpine 3.20.3 RootFS streaming download, SHA-256 verification & Commons Compress tar.gz/tar.xz extraction",
+    "Real PRoot apt-get/apk toolchain install with live stdout/stderr streaming, ForegroundService WakeLock, and real exit-code verification gate",
+    "Fixed Android 8.0+ (API 26-35) permission crashes, MANAGE_EXTERNAL_STORAGE, POST_NOTIFICATIONS, READ_MEDIA_IMAGES, permanent denial dialog & auto-back bug",
+    "Upgraded AI Router: OpenAI-compat + Gemini REST + Anthropic Messages API SSE streaming, Base64 Vision attachments, LocalLlamaEngine GGUF manager, real Tool Calling agent, and deployable Free Relay Worker"
   ]
 }
