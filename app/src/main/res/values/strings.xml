@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Donzyx IDE</string>
+    <string name="notif_channel_tasks">Donzyx Background Tasks</string>
+    <string name="notif_channel_tasks_desc">Live progress for environment bootstrap, downloads, local servers, and builds.</string>
+</resources>

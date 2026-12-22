@@ -1,0 +1,50 @@
+{
+  "version": "2026.12.1",
+  "updatedAt": "2026-12-22",
+  "models": [
+    {
+      "id": "gemini-2.5-flash",
+      "name": "Gemini 2.5 Flash",
+      "provider": "Google Gemini",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      "tier": "FREE_KEY_REQUIRED",
+      "badge": "Fast • Multimodal",
+      "description": "Fast completions, UI analysis, and code generation with Google free-tier API key.",
+      "contextWindow": 1000000,
+      "supportsTools": true
+    },
+    {
+      "id": "deepseek/deepseek-r1:free",
+      "name": "DeepSeek R1 (OpenRouter Free)",
+      "provider": "OpenRouter",
+      "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+      "tier": "FREE_KEY_REQUIRED",
+      "badge": "Recommended • Reasoning",
+      "description": "Multi-file reasoning, C++, Python, Android Gradle, and PHP debugging via OpenRouter free tier.",
+      "contextWindow": 64000,
+      "supportsTools": true
+    },
+    {
+      "id": "llama-3.3-70b-versatile",
+      "name": "Llama 3.3 70B (Groq)",
+      "provider": "Groq",
+      "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+      "tier": "FREE_KEY_REQUIRED",
+      "badge": "Ultra-Fast • General",
+      "description": "High-speed technical explanations, documentation, and test generation via Groq free key.",
+      "contextWindow": 128000,
+      "supportsTools": true
+    },
+    {
+      "id": "llama3.1-8b",
+      "name": "Llama 3.1 8B (Cerebras)",
+      "provider": "Cerebras",
+      "endpoint": "https://api.cerebras.ai/v1/chat/completions",
+      "tier": "FREE_KEY_REQUIRED",
+      "badge": "Instant • Free Tier",
+      "description": "Low-latency autocomplete and inline code suggestions using Cerebras free API key.",
+      "contextWindow": 8192,
+      "supportsTools": false
+    }
+  ]
+}

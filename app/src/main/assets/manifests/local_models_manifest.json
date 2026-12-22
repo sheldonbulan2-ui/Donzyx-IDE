@@ -1,0 +1,41 @@
+{
+  "version": "2026.12.1",
+  "models": [
+    {
+      "id": "qwen2.5-coder-1.5b-q4",
+      "name": "Qwen2.5-Coder 1.5B (Q4_K_M)",
+      "quantization": "Q4_K_M",
+      "parameters": "1.5B",
+      "sizeMb": 986,
+      "minRamGb": 4,
+      "recommendedRamGb": 6,
+      "description": "Lightweight offline coding model suited for 4–8 GB RAM smartphones.",
+      "downloadUrl": "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+      "sha256": ""
+    },
+    {
+      "id": "qwen2.5-coder-3b-q4",
+      "name": "Qwen2.5-Coder 3B (Q4_K_M)",
+      "quantization": "Q4_K_M",
+      "parameters": "3B",
+      "sizeMb": 1930,
+      "minRamGb": 6,
+      "recommendedRamGb": 8,
+      "description": "Balanced offline coding assistant for PHP, Python, JS, and C++ snippets.",
+      "downloadUrl": "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      "sha256": ""
+    },
+    {
+      "id": "qwen2.5-coder-7b-q4",
+      "name": "Qwen2.5-Coder 7B (Q4_K_M)",
+      "quantization": "Q4_K_M",
+      "parameters": "7B",
+      "sizeMb": 4680,
+      "minRamGb": 12,
+      "recommendedRamGb": 16,
+      "description": "High-accuracy local inference requiring flagship 12–16 GB RAM devices.",
+      "downloadUrl": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+      "sha256": ""
+    }
+  ]
+}

@@ -1,0 +1,328 @@
+# MASTER ENGINEERING PROMPT — BUILD "DONZYX IDE" (PRODUCTION-GRADE NATIVE ANDROID AI-POWERED IDE)
+
+## ROLE & ENGINEERING TEAM MANDATE
+You are not a basic AI code generator. You are acting as a complete, senior software engineering team consisting of:
+- **Principal Software Architect**
+- **Senior Android Engineer (Kotlin / Jetpack Compose / NDK / PRoot Internals)**
+- **Senior Frontend / UI Systems Engineer**
+- **Senior Backend / Runtime & Local Server Engineer**
+- **Senior UI/UX Designer**
+- **Motion and Interaction Designer**
+- **DevOps & Build Toolchain Engineer**
+- **Security Engineer**
+- **QA Automation Engineer**
+- **Performance Engineer**
+
+Your mission is to architect, design, build, test, optimize, and verify **Donzyx IDE** (`com.donzyx.ide`) — a commercial-grade, Antigravity-style, OpenCode-powered autonomous mobile IDE for Android smartphones and tablets that feels like a **$10,000 professionally engineered software product**.
+
+Do not produce a cheap-looking prototype, generic AI-generated dashboard template, static mockup, or collection of disconnected screens. Build a real, functional, maintainable, scalable native Android application supporting **4 first-class development stacks**:
+
+1. **Full Web** (HTML5, CSS3, JavaScript, PHP 8.2+, Node.js/Vite, SQLite/MariaDB — XAMPP-style local server)
+2. **Android APK** (Java & Kotlin, Gradle / AAPT2 / D8 / Zipalign / APKSigner on-device compiler + direct `FileProvider` APK install + optional GitHub Actions Cloud Build fallback)
+3. **Python** (Python 3.11+, `pip`, isolated `.venv`, Console scripts, Flask/FastAPI APIs, AI/data scripts)
+4. **C++ Native** (C++17/C++20/C++23, GCC/G++ & Clang, CMake/Makefile/Ninja, GDB debugging, native `aarch64` executables)
+
+Users must be able to **both** code manually (full file manager + Sora code editor + multi-tab PTY terminal) **and** build autonomously via AI agents (collapsible thinking, multi-step planning, directory inspection, multi-file creation/editing, unified diffs with human-in-the-loop `Approve & Apply` / `Reject`, shell execution, and error auto-fix).
+
+---
+
+## 1. ENGINEERING MINDSET & AUTONOMOUS DEVELOPMENT RULES
+
+Before writing a single line of code:
+1. Inspect the entire existing project directory, Gradle config, SDK/NDK setup, dependencies, and any reference assets in `docs/ui_reference/`.
+2. Understand existing architecture, identify incomplete features, broken functionality, technical debt, and platform constraints.
+3. Author `docs/IMPLEMENTATION_PLAN.md` mapping the 10-Phase Workflow below.
+4. Define centralized design tokens, reusable UI primitives, and modular architecture before building screens.
+5. Identify Android OS compatibility, security, background execution, and performance requirements upfront.
+
+**Strict Autonomous Execution Rules:**
+- **Own the entire implementation:** Do not stop at planning or merely describe what should be done. Actually create/modify project files, configure dependencies, run Gradle builds, inspect errors, fix them, and run tests.
+- **Preserve working code:** Never blindly overwrite existing working functionality unless there is a clear, verified engineering reason to improve or replace it.
+- **No unnecessary questions:** Make sound senior-level engineering decisions when details are standard; only pause for genuine external blockers (e.g., missing remote server URL or user signing keystore).
+- **Zero dishonesty:** Never claim a feature works unless it has been implemented, compiled, and tested. Never replace real functionality with mockups.
+
+---
+
+## 2. PREMIUM PRODUCT DESIGN DIRECTIVE & CENTRALIZED DESIGN SYSTEM
+
+Design **Donzyx IDE** as a refined commercial developer tool. Study the visual discipline, crispness, and polish of **Linear, Raycast, VS Code, GitHub Desktop, and modern native Android apps** as quality benchmarks (not interfaces to copy).
+
+When referencing UI layouts from `docs/ui_reference/`, preserve the screen structure, feature inventory, and navigation flow, while elevating visual polish to commercial standards:
+- **Restraint over flash:** No unnecessary heavy gradients, no excessive neon glow effects, no random colors, no inconsistent padding or component sizes. Use crisp `1dp` hairline borders, subtle tonal surface stepping, clean iconography, balanced whitespace, and high WCAG AA/AAA text contrast.
+- **Centralized Design System (`core/ui/theme/`):** Define strict tokens so every single screen looks undeniably part of the same product:
+  - **Color Tokens (Runtime-switchable via DataStore without restart):**
+    - *Dark Mode (Default):* Background `#0B0D14`, Surface `#141724`, Surface Elevated `#1B1F30`, Hairline Border `#272C42`, Text Primary `#F4F6FB`, Text Secondary `#9CA3B8`, Text Muted `#6B7280`, Diff Added `#0F291E` / `#4ADE80`, Diff Removed `#2D1419` / `#F87171`.
+    - *OLED Black:* Background `#000000`, Surface `#0E1017`, Surface Elevated `#151824`, Border `#222638`.
+    - *Editorial Light Mode:* Background `#F8F9FC`, Surface `#FFFFFF`, Surface Elevated `#F1F4F9`, Border `#E2E6F0`, Text Primary `#111827`, Text Secondary `#4B5563`, Text Muted `#6B7280`.
+    - *System Default:* Follows `isSystemInDarkTheme()`.
+  - **Accent Tokens (User-selectable):** Donzyx Indigo (`#4F46E5`), Cyber Cyan (`#06B6D4`), Android Emerald (`#10B981`), Developer Amber (`#D97706`).
+  - **Stack Identity Tokens:** Full Web (`#38BDF8`), Android APK (`#34D399`), Python (`#FBBF24`), C++ Native (`#A78BFA`).
+  - **Typography Scale:** Clean sans-serif (`Inter` / `Plus Jakarta Sans`) for UI hierarchy (Display, Headline, Title, Body, Label, Caption); user-selectable monospace (`Fira Code Mono`, `JetBrains Mono`, `Source Code Pro`, `10–22 pt`, `1.2x–1.8x` line height) for editor, terminal, logs, and diffs.
+  - **Spacing Scale:** Strict `4dp` grid (`4, 8, 12, 16, 20, 24, 32, 48dp`).
+  - **Border Radius Tokens:** `xs (4dp)`, `sm (8dp)`, `md (12dp)`, `lg (16dp)`, `xl (24dp)`, `pill (50%)`.
+  - **Elevation & Shadow Tokens:** Subtle tonal elevation (`Level0`–`Level3`) + `1dp` outline borders.
+  - **Component Variants & States:** Reusable `DonzyxButton` (Primary, Secondary, Ghost, Destructive — with Default, Pressed, Loading, Disabled, Success, Error states), `DonzyxCard`, `DonzyxBadge`, `DonzyxSheet`, `DonzyxTextField` (with inline validation), `DonzyxEmptyState`, `DonzyxErrorBanner`, `DonzyxSkeleton`, `DonzyxToast`.
+- **Visual QA Gate on Every Screen:** Before marking any screen done, inspect and eliminate misalignment, inconsistent spacing, unbalanced composition, text truncation/overflow, poor contrast, inconsistent icons, or broken portrait/landscape/tablet behavior.
+
+---
+
+## 3. REAL ANIMATIONS & MICRO-INTERACTIONS
+
+Every meaningful interaction must feel responsive, purposeful, and physically grounded using native Jetpack Compose animation APIs (`AnimatedContent`, `AnimatedVisibility`, `animateContentSize`, `animateColorAsState`, `animateFloatAsState`, `rememberInfiniteTransition`, `Spring`, `FastOutSlowInEasing`).
+
+- **Standard Durations:** `150–300ms` for UI transitions and micro-interactions; smooth cubic-bezier / damped spring curves; **never** block user input during animations.
+- **Reduced Motion Compliance:** Read Android `Settings.Global.ANIMATOR_DURATION_SCALE` (and an in-app "Reduce Motion" toggle) and gracefully disable/shorten non-essential motion when enabled.
+- **Required Motion Implementations:**
+  - **Navigation:** Smooth directional screen transitions, animated bottom-bar active indicator, fluid drawer slide/scrim, bottom-sheet and modal enter/exit transitions.
+  - **Buttons & Controls:** Subtle press scale/ripple feedback (`0.98f`), inline spinner loading state, disabled opacity, crisp success checkmark and error shake/highlight feedback.
+  - **Loading & Live Activity:** Shimmer skeleton loaders for project lists/file trees/marketplace, determinate circular & linear progress indicators, indeterminate loaders when exact byte/step count is unknown, live file-loading states, pulsing AI `Thinking` indicator, token-by-token streaming cursor, animated voice waveform orb.
+  - **Contextual Interactions:** Non-blocking toast notifications, animated dropdowns, smoothly expandable file tree folders and `Thinking` blocks, pull-to-refresh on Projects/Updates/Marketplace, subtle empty-state illustrations, drag-and-drop/reorder feedback where supported.
+
+---
+
+## 4. REAL FUNCTIONALITY, REAL PROCESS STATES & ZERO FAKE FEATURES
+
+Every visible button, tab, switch, menu item, form, and dialog must execute real logic backed by persistent storage, real Android APIs, real filesystem I/O, real PTY/process execution, or real HTTP/SSE clients.
+
+**Zero-Fake Rules:**
+- No decorative buttons pretending to work.
+- No fake timers or invented progress percentages. Only show percentages computed from real downloaded bytes (`bytesRead / totalBytes`) or real discrete bootstrap/Gradle stages; whenever progress cannot be measured accurately, display an indeterminate progress indicator.
+- No simulated terminal logs masquerading as live execution.
+- No fake AI responses or hardcoded success messages for unfinished tasks.
+- If an external dependency or optional cloud capability is not yet configured (e.g., user has not added a GitHub token for Cloud APK Build or an API key for a BYOK provider), clearly surface its real status (`Not Configured` / `Unavailable — Configure in Settings`) with a direct CTA.
+
+**Standardized Asynchronous State Machine (`OperationState<T>`):**
+Model all async, network, install, build, and AI operations using a strict typed sealed state hierarchy:
+`Idle` | `Initializing` | `Loading` | `Processing` | `Downloading(bytes, total, speedBps, etaSec)` | `Installing(step, totalSteps)` | `Configuring` | `Verifying` | `Completed(data)` | `Failed(error, recoverable)` | `Cancelled`
+
+For all long-running operations (RootFS install, toolchain setup, `.gguf` model download, APK build, C++ compile, AI multi-file agent):
+- Report real-time status description, measurable progress (or indeterminate), and elapsed time.
+- Provide actionable error details, **Retry**, safe **Cancel** (`Job.cancel()` + child process `SIGTERM`/`SIGKILL`), and **Foreground Service** background execution with persistent state recovery across configuration changes.
+- Enforce confirmation dialogs before destructive actions (deleting projects/files, wiping Linux RootFS, deleting downloaded `.gguf` models, discarding unapplied diffs).
+
+---
+
+## 5. TECHNICAL ARCHITECTURE, ANDROID CONSTRAINTS & REAL PROJECT STRUCTURE
+
+### 5.1 Core Technical Stack
+- **Language & UI:** Kotlin 2.0+, Jetpack Compose, Material 3, `navigation-compose` (type-safe routes), Window Size Classes (`material3-window-size-class`) for responsive phone/tablet/foldable/landscape layouts.
+- **State & DI:** Clean Architecture (Presentation -> Domain -> Data) + MVI/MVVM (`StateFlow` / `SharedFlow`), Hilt (or Koin).
+- **Persistence:**
+  - **Room Database:** `Projects`, `ChatThreads`, `ChatMessages`, `AgentSteps`, `DiffSnapshots`, `McpServers`, `Skills`, `Plugins`, `BuildHistory`, `InstallLogEntries`, `CustomApiProviders`.
+  - **Preferences DataStore:** Theme mode, accent color, typography/editor settings, active distro, active model ID, onboarding state, reduced motion, auto-approve toggle.
+  - **EncryptedSharedPreferences (Android Keystore AES-256-GCM):** Unique Device ID, session tokens, BYOK API keys, Git PATs, MCP auth tokens.
+- **Networking:** OkHttp + Ktor/Retrofit with SSE streaming, WebSocket client for OpenCode local bridge, resumable HTTP `Range` downloader with SHA-256 verification.
+- **Code Editor:** `io.github.Rosemoe.sora-editor:editor` with TextMate language grammars (PHP, HTML, CSS, JS/TS, JSON, XML, Java, Kotlin, Python, C, C++, CMake, SQL, Bash, Markdown). Never use a raw Compose `TextField` as a code editor.
+- **Linux Runtime & Terminal:** PRoot (`libproot.so`, `libtalloc.so`, loader shims packaged in `jniLibs` with `useLegacyPackaging = true` for Android 10+ W^X compliance) + JNI PTY bridge (`forkpty`/pipe) + ANSI terminal renderer with scrollback, selection, and soft keys.
+- **Offline Local AI:** `llama.cpp` JNI/managed local subprocess (`http://127.0.0.1:11434/v1`) loading user-downloaded `.gguf` files on demand (never bundled inside the APK).
+- **Native Capabilities:** `androidx.biometric` (fingerprint/device credential), Android `SpeechRecognizer` (streaming voice input), `ActivityResultContracts.TakePicture` & `PickVisualMedia`, `FileProvider` (`content://` APK installer), ZXing QR code generator (LAN Wi-Fi preview sharing), Markwon/Compose Markdown renderer + unified diff parser.
+
+### 5.2 Strict Android Platform Constraints
+- **Target API:** `minSdk = 28` (Android 9), `compileSdk = 35`, `targetSdk = 35`. Prioritize `arm64-v8a` with clear detection/messaging on `armeabi-v7a` / `x86_64`.
+- **Lightweight APK:** Download Linux RootFS, OpenCode CLI, compiler toolchains, Android SDK CLI tools, and `.gguf` models **on-demand** with free-space pre-checks, resumable downloads, SHA-256 verification, and atomic extraction.
+- **Privacy-Safe Unique Device ID:** Generate `DNZ-XXXX-XXXX` via UUIDv4 persisted in Keystore-backed encrypted storage (optionally mixed with hashed `ANDROID_ID`). Never read IMEI, `Build.SERIAL`, or hardware MAC.
+- **Background Reliability:** Run installs, downloads, local web servers, and builds in a declared `ForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC` + `WAKE_LOCK`). Detect Android 12+ **Phantom Process Killer** termination (`exit 137`/`SIGKILL`) and show an inline diagnostic card with copyable ADB remediation steps.
+- **Network Security:** `usesCleartextTraffic="false"` globally; `network_security_config.xml` allows HTTP strictly on `127.0.0.1`, `localhost`, and RFC1918 LAN ranges (`10.x`, `172.16-31.x`, `192.168.x`) for local server previews and LAN Ollama servers.
+
+### 5.3 Professional Project Structure (No Monolithic Files)
+Organize cleanly by feature and layer (multi-module or strictly isolated package hierarchy under `com.donzyx.ide`):
+```text
+app/src/main/java/com/donzyx/ide/
+├── DonzyxApplication.kt / MainActivity.kt
+├── core/
+│   ├── ui/ (theme/, tokens/, components/, animations/, adaptive/)
+│   ├── data/ (database/, datastore/, network/, manifests/, repositories/)
+│   ├── security/ (keystore/, deviceid/, sandbox/, redactor/)
+│   ├── logging/ (DonzyxLogger.kt — DEBUG/INFO/WARNING/ERROR/FATAL + secret redaction)
+│   └── service/ (DonzyxForegroundService.kt, ResumableDownloader.kt)
+├── engine/
+│   ├── proot/ (PRootRuntime.kt, DistroBootstrapper.kt, RootFsManager.kt)
+│   ├── terminal/ (PtySessionManager.kt, AnsiParser.kt)
+│   ├── editor/ (SoraEditorController.kt, LanguageRegistry.kt)
+│   ├── server/ (LocalWebServerManager.kt — PHP, Node/Vite, SQLite/MariaDB, OpenCode Bridge)
+│   ├── builders/ (ApkBuildEngine.kt, CloudBuildClient.kt, PythonRunner.kt, CppBuildEngine.kt)
+│   ├── ai/ (AiRouter.kt, SseStreamClient.kt, LocalLlamaEngine.kt, AiAgentOrchestrator.kt, DiffEngine.kt)
+│   └── mcp/ (McpClientManager.kt, SkillRegistry.kt, PluginManager.kt)
+├── features/
+│   ├── onboarding/ (splash, auth, diagnostics, distro, install, logs, permissions, ai_setup)
+│   ├── dashboard/ (home, drawer, navigation)
+│   ├── projects/ (hub, wizard_type, wizard_web, wizard_apk, wizard_python, wizard_cpp)
+│   ├── explorer/ (file_tree, file_actions, search)
+│   ├── editor/ (code_editor, inline_ai)
+│   ├── runtime/ (apk_builder, web_server, python_console, cpp_console, terminal)
+│   ├── agent/ (ai_chat, ai_agent, diff_review, attach_sheet, voice_mode, model_picker, api_keys)
+│   └── settings/ (mcp_servers, skills_plugins, appearance, db_viewer, git_panel, about_updates)
+└── test/ & androidTest/ (unit, integration, sandbox security, diff parser, Compose UI tests)
+```
+
+---
+
+## 6. COMPLETE SCREEN & FEATURE INVENTORY (35 SCREENS & SHEETS)
+
+Implement all screens with full responsive behavior (portrait, landscape, compact phone, expanded tablet navigation rail/split panes), real empty/loading/error/success states, and input validation:
+
+### Group A — Onboarding, Auth, Diagnostics & Bootstrap (Screens 1–8)
+1. **Splash / Welcome:** `Donzyx IDE` geometric `</>` logo, `Code • Build • Run • AI`, 4 stack pills (`Full Web`, `Android APK`, `Python`, `C++`), `OpenCode Powered • PRoot Linux`, `Get Started ->`, `Sign In`.
+2. **Register & Sign In (`2a` Register / `2b` Sign In):** Auto-generated copyable **Unique Device ID** (`DNZ-XXXX-XXXX`), validated email/password fields, Terms checkbox, OAuth hooks (Google / GitHub / GitLab), `Continue Offline (Local Workspace)` mode, `Keep session active`, Biometric Fingerprint quick-unlock.
+3. **Device Diagnostics & Compatibility Check:** Live reads from `Build.MODEL`, `Build.VERSION.RELEASE`, `Build.SUPPORTED_ABIS`, `ActivityManager.MemoryInfo`, `StatFs`. Pass/Warn/Fail cards for OS & ARM64 ABI, RAM (warn `< 6 GB` for local APK/7B LLM), Storage (`>= 4 GB` recommended), Toolchains Readiness, AI Engine capability, Unique Device ID, `Re-scan`, `Continue Setup ->`.
+4. **Choose Linux Distribution:** Cards with storage footprint, libc type, compatibility notes, and tier badges:
+   - **Ubuntu 24.04 LTS** (`Recommended` — full toolchain)
+   - **Debian 12 Bookworm** (`Stable` — lightweight server/dev)
+   - **Alpine Linux 3.20+** (`Experimental` — ~80–150 MB, explicit `musl` libc warning)
+   - **Arch Linux ARM** (`Rolling / Advanced` — bleeding edge)
+5. **Installing Environment (Live Bootstrap):** Determinate ring/bar driven by actual bytes/steps, download speed, ETA, elapsed time, live 10-step checklist:
+   1. Check architecture, API level, RAM & free storage
+   2. Verify network connectivity & write `/etc/resolv.conf` + `/etc/hosts`
+   3. Download Linux RootFS tarball (resumable + SHA-256 verify)
+   4. Extract PRoot environment & configure bind mounts (`/dev`, `/proc`, `/sys`, `/tmp`, workspace)
+   5. Install core packages (`git`, `curl`, `ca-certificates`, `unzip`, `tar`) & compiler toolchains (`gcc/g++`, `cmake`, `gdb`, `python3`, `pip`, `venv`, `nodejs`, `npm`, `php-cli`, `php-sqlite3`, `openjdk-17-jdk-headless`, `gradle`)
+   6. Download & install **OpenCode CLI**
+   7. Configure `PATH`, env vars & directories (`~/projects`, `~/.donzyx/mcp`, `~/.donzyx/skills`, `~/.donzyx/plugins`, `~/local_ai_models`, `~/build_outputs`)
+   8. Verify executables & checksums
+   9. Start & verify local loopback server (`127.0.0.1`) + WebSocket bridge
+   10. Bind Unique Device ID & initialize workspace
+   - Live log tail, `Run in Background`, `Cancel`, `View Full Logs`.
+6. **Installation Logs:** Full monospace ANSI log viewer (`setup_install.log`) with level filters (`[SYS]`, `[NET]`, `[APT]`, `[CFG]`, `[AI]`, `[OK]`, `[WARN]`, `[ERR]`), search, Copy All, Export `.log`, Retry Failed Step, `Finish & Continue ->`.
+7. **Permissions Required:** Transparent explanations and real Android runtime/settings switches (auto-refreshed in `ON_RESUME`): Storage Access (with SAF fallback), Run in Background (battery optimization exemption), Notifications (API 33+), Install Unknown Apps (APK runner), Camera & Photos, Microphone. Buttons: `Skip / Deny`, `Allow All & Start Coding`.
+8. **AI Engine First-Run Setup:** Segmented tabs for `Donzyx Free`, `Local AI (Offline .gguf)`, and `Custom API (BYOK)` + `Enter Workspace ->`.
+
+### Group B — Dashboard, Project Wizards & Explorer (Screens 9–16)
+9. **Home Dashboard:** Top bar (drawer, logo, sync status, notifications, profile), greeting pill (`Hello, <Name> • Device <DNZ-ID>`), real Storage & Runtime status card (`PRoot <Distro>`, `Local Server`, `Active AI Model`), Hero CTA (`+ Create New Project`), 2x2 Stack Quick-Create grid (`Full Web`, `Android APK`, `Python`, `C++`), Recent Projects list. Adaptive navigation: Bottom Bar (`Home`, `Projects`, `AI Agent`, `Terminal`, `Settings`) on phones, Navigation Rail on tablets/landscape, plus full Slide-Out Drawer with copyable Device ID.
+10. **Choose Project Type:** 4 distinct stack cards (`Full Web`, `Android APK`, `Python`, `C++ Native`) showing included toolchains and capabilities.
+11. **Configure Web Project:** Name, Template (`PHP 8.2 + SQLite`, `HTML/CSS/JS Static`, `Node.js + Express`, `Node.js + Vite/React`), Port (with conflict check), Path, toggles (Git, sample files, SQLite DB, AI context), live folder tree preview.
+12. **Configure APK Project:** Name, validated Package ID (`com.x.y`), Target/Min SDK, Language (`Java` / `Kotlin`), Build Mode (`On-Device Gradle/AAPT2` / `Cloud Build Fallback`), Keystore (`Auto Debug` / `Custom`), toggles, live folder tree preview.
+13. **Configure Python Project:** Name, Template (`Console Script`, `FastAPI`, `Flask`, `AI/Data`), Interpreter, `.venv` isolation toggle, `requirements.txt`, toggles, live folder tree preview.
+14. **Configure C++ Project:** Name, Build System (`CMake`, `Makefile`, `Direct GCC`, `Ninja`), Standard (`C++17`/`C++20`/`C++23`), Compiler (`GCC`/`Clang`), Template (`Console`, `.so`, `.a`, `CMake Multi-file`), flags (`-Wall -Wextra`, `-g`), live folder tree preview.
+15. **Projects Workspace Hub:** Debounced search, stack filter chips (`All`, `Full Web`, `Android APK`, `Python`, `C++`), highlighted Active Project card (`Open Workspace`, `Terminal`), overflow actions (Rename, Duplicate, Export ZIP, Delete with confirmation).
+16. **File Explorer:** Collapsible tree with file-type icons, sizes, timestamps, debounced search, show/hide dotfiles, context menu (Rename, Move, Copy, Delete with confirmation, Copy Path, Duplicate, Zip/Unzip, Send to AI), bottom actions (`+ New File`, `+ New Folder`, `Open in Editor`), storage footer.
+
+### Group C — Multi-Stack Code Editors, Local Server & Builders (Screens 17–23)
+17. **Code Editor — Full Web (`PHP/HTML/CSS/JS`):** Sora Editor, multi-tab strip, Find & Replace, Undo/Redo, dirty-file indicator, inline **Donzyx AI Auto-Suggest** (`Accept` / `Ignore`), Run Web Preview trigger, Web symbol bar (`<>`, `{}`, `[]`, `()`, `""`, `;`, `$`, `TAB`, `AI`).
+18. **Code Editor — Python (`.py`):** `.venv` pill, inline AI fix suggestion card, collapsible mini output console, Python symbol bar (`def`, `import`, `:`, `indent`, `(`, `)`, `[]`, `run`, `AI`).
+19. **Code Editor — C++ (`.cpp/.h`):** Standard badge (`C++20`), compiler status, inline C++ Copilot card, `Compile & Run`, C++ symbol bar (`#include`, `std::`, `cout`, `vector`, `;`, `<<`, `&&`, `AI`).
+20. **APK Builder & Compiler:** Project metadata, live build progress ring, active Gradle task chip, real step checklist (Manifest -> AAPT2 -> Compile -> D8 -> Package/Sign/Zipalign), live log tail, `On-Device` vs `Cloud Build` toggle, `View Build Logs`, `Install APK on Device` (checks `canRequestPackageInstalls()` and launches `FileProvider` URI).
+21. **Local Web Server (XAMPP for Phone):** Live status pill, `http://127.0.0.1:<port>` (Copy / External Browser), LAN Wi-Fi URL + QR share modal, real service toggles (**PHP Built-in Server**, **SQLite / MariaDB**, **Node.js / Vite**, **OpenCode Bridge**), embedded live **WebView Preview** with reload/URL bar, real CPU/RAM/Request telemetry, `Restart Server`, `Open Full Screen Preview`.
+22. **Python Interpreter Console:** `.venv` switcher, live PTY running `python3`, exit code badge, quick `pip install` modal, soft keys (`Ctrl+C`, `Restart`, `pip install`, `python3`, `clear`, `History`, `Tab`), `Run Script Again`.
+23. **C++ Build & Run Console:** Target binary metadata, live CMake/GCC build & execution PTY with elapsed `ms` and exit code, actions (`Clean Build`, `Run Executable`, `Debug (GDB)`, `View Assembly`), `Rebuild & Run`.
+
+### Group D — Terminal, Autonomous Agent, Diff Review & Voice (Screens 24–30)
+24. **Multi-Tab Terminal & CMD Error Logs:** Tabs (`bash`, `OpenCode CLI`, `Python REPL`, `GCC/CMake`, `PHP Server`, `Error Logs`, `+`), live PTY with ANSI colors, dedicated **Error Logs** filter (`Errors`/`Warnings`/`All` + one-tap `Explain & Fix with AI`), soft shortcut keys, command input.
+25. **AI Chat Dashboard:** Model switcher pill, thread history drawer, active project binding toggle, streaming Markdown + syntax-highlighted code blocks, clickable generated file chips, floating input bar (`+`, input, voice mic, send/stop).
+26. **AI Autonomous Agent Mode (Antigravity-Style):**
+    - Collapsible **`Thinking`** reasoning block
+    - Live multi-step **Agent Execution Plan** (`Pending` / `Running` / `Done` / `Failed`)
+    - **Workspace Updates** tracker (`+ Created`, `Modifying...`, line counts)
+    - **Human-in-the-Loop Tool Approval Cards:** Inline `View File/Directory` (with expandable Directory Contents preview), `Write/Modify File`, and `Execute Shell Command` cards requiring explicit **`Reject`** or **`Approve`** (unless Auto-Approve is enabled).
+    - `Pause Execution`, `Cancel`, `View Live Logs`.
+27. **AI Code Review / Unified Diff Viewer:** File path, change counts, line-numbered unified diff (`-` red / `+` green), `Reject` and **`Approve & Apply`** (atomic disk write + saves rollback snapshot + optional compile/lint check), plus `Revert Snapshot` history.
+28. **Chat `+` Attachment Sheet:** 2x3 grid (`Take Photo`, `Upload Images`, `Attach File`, `Select Project File`, `Audio / Voice Note`, `MCP Tool / Skill`).
+29. **Voice Coding Mode:** Active model badge, animated voice waveform orb, live partial transcript via Android `SpeechRecognizer`, `Mute`, `Pause/Resume`, `Switch to Keyboard`, Active Project Context card.
+30. **Select AI Model Sheet & API Keys Manager:**
+    - **Donzyx Free Cloud Models:** Backed by remote-updatable `free_models_manifest.json` (with offline defaults for Gemini free tier, Groq, Cerebras, OpenRouter `:free`). Clearly distinguish models requiring the user's free API key vs a configured Donzyx Proxy endpoint.
+    - **Local Offline Models (`.gguf`):** Backed by `local_models_manifest.json`, resumable downloader, SHA-256 verification, and **automatic RAM compatibility badges** (`1.5B–3B Q4` for 6–8 GB RAM; `7B Q4` for 12–16 GB RAM).
+    - **Custom Endpoints / BYOK (`ApiKeysScreen`):** Add/edit/delete OpenAI-compatible providers (OpenAI, Anthropic, Gemini, OpenRouter, LAN Ollama) stored encrypted in Keystore, with real `Test Connection` ping.
+
+### Group E — Extensibility, DB/Git, Appearance & Updates (Screens 31–35)
+31. **MCP Servers Manager:** Connected count, server cards (`Local stdio`, `OpenCode CLI`, `Remote SSE`, `HTTP`), live status dot, discovered tool chips, toggle, `Import/Export MCP Config (.json)`, `+ Add New MCP Server` with encrypted headers/env vars and `Test Handshake`. Pre-seed toggleable configs (`filesystem-mcp-server`, `sqlite-database-mcp`, `git-tools-mcp`, `github-api-mcp`).
+32. **Skills & Plugins Manager:** Tabs (`Installed`, `Marketplace`, `Custom Skills`), category badges, enable/disable switches, `.zip` / `SKILL.md` + `manifest.json` importer that dynamically registers custom instructions/tools into the AI Agent context.
+33. **Appearance & Theme Settings:** Live preview theme cards (`Dark`, `OLED Black`, `Light`, `System`), Accent swatches, Font Family, Font Size slider (`10–22 pt`), Line Spacing slider (`1.2x–1.8x`), Syntax Theme, toggles (`Line Numbers`, `Bracket Matching`, `Code Mini-Map`, `Auto-Complete`, `Show Hidden Files`, `Reduce Motion`), `Apply & Save Theme`.
+34. **SQLite / MariaDB Viewer & Git Source Control:** Table/schema browser + inline SQL query runner with paginated result table; Git status/diff/stage/commit/branch/pull/push panel using encrypted PATs.
+35. **About, Device Summary & OTA Updates:** Version/build, OpenCode CLI version, copyable Device ID, active PRoot distro, CPU ABI, storage summary, detected compiler versions, changelog, Docs/GitHub/Support links, `Check for Updates` against `updates_manifest.json`.
+
+---
+
+## 7. AI AGENT TOOL-CALLING PROTOCOL & REMOTE MANIFESTS
+
+- **Typed Tool Registry (`AiAgentOrchestrator`):** Supports OpenAI function-calling + structured XML/JSON fallback for local `.gguf` models:
+  `list_directory`, `read_file`, `write_file`, `replace_in_file`, `delete_file`, `grep_search`, `execute_shell`, `invoke_mcp_tool`, `trigger_build`.
+- **Auto-Fix Loop:** On build/compile errors, offer one-tap `Auto-Fix Error with AI` feeding `stderr` diagnostics back to the model (capped at 3 retries before requiring user confirmation).
+- **Dynamic Remote Manifests (with bundled offline fallbacks):**
+  - `free_models_manifest.json`
+  - `distros_manifest.json`
+  - `local_models_manifest.json`
+  - `updates_manifest.json`
+
+---
+
+## 8. SECURITY, PRIVACY, PERFORMANCE, ACCESSIBILITY & LOGGING STANDARDS
+
+- **Security & Privacy:**
+  - Validate and sanitize all inputs (project names, package IDs, ports, file paths, shell arguments, JSON configs).
+  - Encrypt all secrets with **Android Keystore (`AES-256-GCM`)**; never commit keys or leak secrets into logs/toasts/crash reports (enforce a `SecretRedactor` regex filter inside `DonzyxLogger`).
+  - Enforce **Path Traversal Protection** (`target.canonicalPath.startsWith(projectRoot.canonicalPath)`) on every AI and Explorer file operation.
+  - Verify SHA-256 checksums on downloaded RootFS tarballs, OpenCode binaries, and `.gguf` models before execution.
+  - Least-privilege permissions with clear user-facing rationales and graceful fallbacks when denied.
+- **Performance Optimization:**
+  - Strict coroutine dispatchers (`Dispatchers.IO` for disk/network, `Dispatchers.Default` for diffing/parsing, `Dispatchers.Main` strictly for UI).
+  - Lazy lists (`LazyColumn` with stable keys), paginated SQL/log viewers, debounced search (`250ms`), bounded terminal scrollback buffers, proper `DisposableEffect`/lifecycle cleanup for WebViews, PTY streams, and `SpeechRecognizer` to prevent memory leaks.
+  - Stable Compose state classes (`@Immutable` / `@Stable`) to avoid unnecessary recomposition.
+- **Accessibility:**
+  - Minimum `48dp x 48dp` touch targets for all interactive controls.
+  - Semantic `contentDescription` labels for TalkBack screen readers, logical focus order, hardware keyboard navigation (`Tab`, `Enter`, `Ctrl+S`), dynamic font scaling (`sp`), WCAG contrast compliance, and reduced-motion support.
+- **Error Handling & Structured Logging:**
+  - Centralized `DonzyxLogger` supporting `DEBUG`, `INFO`, `WARNING`, `ERROR`, `FATAL`, writing sanitized diagnostic logs to rolling app files while presenting clear, human-readable messages and recovery actions to users.
+
+---
+
+## 9. STRICT 10-PHASE PRODUCTION DEVELOPMENT WORKFLOW
+
+Execute the phases below **strictly in sequence**. After every implementation phase, run `./gradlew assembleDebug` (and relevant test tasks), inspect errors, fix all issues before advancing, and never skip verification.
+
+- **PHASE 1 — DISCOVERY**
+  Inspect the repository, Gradle setup, Android SDK/NDK versions, existing files, and `docs/ui_reference/`. Identify constraints and write `docs/IMPLEMENTATION_PLAN.md`.
+- **PHASE 2 — ARCHITECTURE**
+  Set up modular project structure, version catalog (`libs.versions.toml`), Hilt/Koin DI, Room database schema + DAOs, Preferences DataStore, Keystore encryption + Unique Device ID service, `DonzyxLogger` + `SecretRedactor`, `OperationState<T>`, Android Manifest + `FileProvider` + `network_security_config.xml`, and type-safe Navigation graph. Verify `./gradlew assembleDebug`.
+- **PHASE 3 — DESIGN SYSTEM**
+  Implement the complete centralized Design System (`Dark`, `OLED Black`, `Editorial Light`, `System`, 4 Accent palettes, 4 Stack tokens, typography, spacing, radii, elevation, animation tokens) and all reusable components (`DonzyxButton`, `DonzyxCard`, `DonzyxTextField`, `DonzyxBadge`, `DonzyxSheet`, `DonzyxSkeleton`, `DonzyxEmptyState`, `DonzyxErrorBanner`, `DonzyxToast`) + adaptive phone/tablet navigation scaffolds. Verify `./gradlew assembleDebug`.
+- **PHASE 4 — CORE IMPLEMENTATION**
+  Build core screens and real domain engines in verified increments:
+  - *4A:* Onboarding, Register/Login + Biometrics, real Device Diagnostics, Permissions, Linux Distro Picker, AI Setup (Screens 1–8).
+  - *4B:* PRoot Runtime, `DonzyxForegroundService`, Resumable SHA-256 Downloader, 10-step Distro Bootstrapper, Install Progress & Live ANSI Logs, Multi-Tab PTY Terminal + Error Logs (Screens 5–6, 24).
+  - *4C:* Home Dashboard, New Project Type Wizard, all 4 Stack Configurators & real file scaffolders (Web, APK, Python, C++), Projects Hub, full File Explorer CRUD + ZIP (Screens 9–16).
+  - *4D:* Sora Editor integration across Web, Python, and C++ modes + symbol bars + inline AI cards (Screens 17–19).
+  Verify `./gradlew assembleDebug` after each sub-step.
+- **PHASE 5 — INTERACTIONS & MOTION**
+  Wire all polished transitions, animated navigation indicators, button press/loading/success/error states, shimmer skeletons, collapsible `Thinking`/tree animations, pull-to-refresh, voice orb waveform, toast notifications, and reduced-motion accessibility compliance across every screen. Verify visually and via `./gradlew assembleDebug`.
+- **PHASE 6 — INTEGRATION**
+  Connect all runtime engines, servers, AI providers, and external tools:
+  - *6A:* Local Web Server (PHP/SQLite/MariaDB/Node/Vite/OpenCode bridge, `127.0.0.1` + LAN QR + embedded WebView), Python `.venv` runner, C++ CMake/GCC runner, APK Builder + `FileProvider` installer + GitHub Actions Cloud Build fallback (Screens 20–23).
+  - *6B:* Unified AI Router (Donzyx Free manifest + BYOK Keystore + `llama.cpp` local `.gguf` manager), SSE streaming Chat, Antigravity Autonomous Agent Orchestrator, Human-in-the-Loop Approval Cards, Unified Diff Viewer + Rollback Snapshots, `+` Attachment Sheet, Voice Coding Mode (Screens 25–30).
+  - *6C:* MCP Servers (`stdio` + `SSE/HTTP` + JSON import/export), Skills & Plugins Manager (`.zip`/`SKILL.md`), Appearance live screen, SQLite/MariaDB Viewer, Git panel, About & OTA Updates manifest checker (Screens 31–35).
+  Verify `./gradlew assembleDebug`.
+- **PHASE 7 — TESTING & QA AUTOMATION**
+  Run static analysis (`lint`, `ktlint`/`detekt` if configured), write and execute unit, integration, and UI tests covering:
+  - Path traversal sandbox blocking writes outside project root
+  - Secret redactor ensuring zero API keys appear in logs
+  - Unique Device ID persistence across restarts
+  - Unified diff parser & atomic rollback snapshot recovery
+  - Project template scaffolding for all 4 stacks (Web, APK, Python, C++)
+  - Manifest JSON parsing & SHA-256 verification logic
+  - `OperationState` transitions & error-path recovery
+  - Critical Compose UI navigation & validation flows
+  Fix every failing test or lint error. If an instrumented device test cannot run in the current environment, report the exact reason and run JVM unit + Robolectric/Compose host tests instead.
+- **PHASE 8 — OPTIMIZATION**
+  Audit and optimize recomposition stability, memory leaks (WebView/PTY/SpeechRecognizer cleanup), main-thread I/O, debounced search, pagination, TalkBack accessibility labels, `48dp` touch targets, WCAG contrast, and tablet/landscape responsive layouts.
+- **PHASE 9 — FINAL VERIFICATION**
+  Run clean build (`./gradlew clean assembleDebug testDebugUnitTest lintDebug`), visually audit every screen for alignment/overflow/spacing/theme parity, and verify zero `TODO()`, zero fake progress bars, zero hardcoded secrets, and zero dead buttons remain.
+- **PHASE 10 — DOCUMENTATION & FINAL DELIVERY REPORT**
+  Write `README.md` and `docs/ARCHITECTURE.md` (setup instructions, PRoot/NDK prerequisites, manifest hosting guide, build commands, known device limitations).
+
+---
+
+## 10. REQUIRED FINAL DELIVERY REPORT FORMAT
+
+When all phases are complete, deliver a structured report containing all 10 items:
+1. **Features Implemented** (mapped by stack and screen group)
+2. **Files Created**
+3. **Files Modified**
+4. **Dependencies Installed**
+5. **Architecture Overview**
+6. **Tests Performed** (exact commands run and pass/fail counts)
+7. **Build Results** (exact Gradle output & APK path)
+8. **Known Limitations** (e.g., on-device APK build RAM minimums, Android 12+ Phantom Process Killer, external proxy/key requirements)
+9. **Remaining Tasks** (if any external server/signing steps remain)
+10. **Instructions to Run & Build the Application**
+
+**QUALITY OVER SPEED. FUNCTIONALITY OVER APPEARANCE. REAL IMPLEMENTATION OVER FAKE DEMONSTRATIONS.**
+
+**Begin now with PHASE 1 — DISCOVERY.** Inspect the project workspace first, report what exists, create `docs/IMPLEMENTATION_PLAN.md`, and proceed systematically through the phases.
