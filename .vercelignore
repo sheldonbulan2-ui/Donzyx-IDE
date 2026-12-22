@@ -1,0 +1,14 @@
+# Ignore heavy Android build artifacts & local config for Vercel static hosting
+.gradle/
+.kotlin/
+app/
+build.gradle.kts
+gradle.properties
+gradle/
+gradlew
+gradlew.bat
+local.properties
+settings.gradle.kts
+images/
+releases/*.apk
+prompt.txt

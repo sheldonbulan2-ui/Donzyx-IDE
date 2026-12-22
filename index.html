@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Donzyx IDE — Web Panel & APK Download</title>
-  <meta name="description" content="Donzyx IDE Web Panel — Download the native Android AI-powered mobile IDE for Full Web, Android APK, Python, and C++." />
+  <title>Donzyx IDE — Native Android AI Mobile IDE & Web Panel</title>
+  <meta name="description" content="Donzyx IDE landing page and web panel. Scan the QR code to download the Android APK for Full Web, Android APK, Python, and C++ development." />
   <link rel="stylesheet" href="web-panel/style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="#top">
-        <svg class="logo-mark" width="32" height="32" viewBox="0 0 108 108" fill="none" aria-hidden="true">
+        <svg class="logo-mark" width="30" height="30" viewBox="0 0 108 108" fill="none" aria-hidden="true">
           <defs>
             <linearGradient id="dzGrad" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="#7C3AED"/>
@@ -26,13 +26,14 @@
           <circle cx="54" cy="54" r="4.5" fill="#38BDF8"/>
         </svg>
         <span class="brand-text">Donzyx IDE</span>
-        <span class="pill pill-accent">v1.4.2-stable</span>
+        <span class="pill pill-accent">v1.4.2</span>
       </a>
       <nav class="nav">
+        <a href="#download">Scan &amp; APK</a>
         <a href="#stacks">Stacks</a>
-        <a href="#manifests">Manifests</a>
+        <a href="#panel">Web Panel</a>
         <a href="#security">Security</a>
-        <a href="#install">Install</a>
+        <a href="#access">Access</a>
         <div class="theme-switcher" role="group" aria-label="Theme mode">
           <button type="button" data-theme-btn="dark" class="active">Dark</button>
           <button type="button" data-theme-btn="oled">OLED</button>
@@ -43,52 +44,105 @@
   </header>
 
   <main id="top">
-    <!-- Hero -->
+    <!-- Landing Hero -->
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <span class="pill pill-info">OpenCode Powered • Kotlin + Jetpack Compose</span>
-          <h1>Code • Build • Run • AI<br/><span class="gradient-text">Directly on Android</span></h1>
+          <span class="pill pill-info">Native Android • Kotlin • Jetpack Compose • Sora Editor</span>
+          <h1>Ship Full-Stack Code<br/><span class="gradient-text">Right From Your Phone</span></h1>
           <p class="lead">
-            Donzyx IDE is a native Android developer workspace for <strong>Full Web</strong>, <strong>Android APK</strong>,
-            <strong>Python</strong>, and <strong>C++ Native</strong> — combining Sora Code Editor, multi-tab shell,
-            embedded HTTP preview server, and AI coding workflows.
+            A disciplined mobile IDE built for <strong>Full Web</strong>, <strong>Android APK</strong>,
+            <strong>Python</strong>, and <strong>C++ Native</strong>. No bloated web wrappers —
+            real local HTTP preview, multi-tab shell, unified diff review, and Keystore-encrypted AI workflows.
           </p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="releases/Donzyx-IDE-v1.4.2-debug.apk" download>
+            <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/main/releases/Donzyx-IDE-v1.4.2-debug.apk" download>
               Download APK (65.45 MB)
             </a>
+            <a class="btn btn-secondary" href="#download">Scan QR Code</a>
             <a class="btn btn-secondary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE" target="_blank" rel="noopener">
-              View GitHub Repo
+              GitHub Repo
             </a>
           </div>
-          <div class="checksum-box">
-            <div>
-              <span class="meta-label">SHA-256 Checksum</span>
-              <code id="apk-sha256">9361d61ac47c966089442a9adfd93265484016dc81b895f7f89ca4748a1bb3de</code>
-            </div>
-            <button type="button" class="btn-ghost" data-copy="#apk-sha256">Copy</button>
+          <div class="hero-metrics">
+            <div><strong>35</strong><span>Screens &amp; Sheets</span></div>
+            <div><strong>4</strong><span>First-Class Stacks</span></div>
+            <div><strong>8 / 8</strong><span>Unit Tests Passed</span></div>
+            <div><strong>0</strong><span>Build Warnings</span></div>
           </div>
         </div>
 
-        <aside class="status-panel card">
-          <div class="panel-header">
+        <!-- Crisp Code Mockup -->
+        <aside class="phone-frame" aria-label="Donzyx IDE workspace preview">
+          <div class="phone-notch"></div>
+          <div class="phone-header">
             <span class="dot dot-ok"></span>
-            <strong>Release Build Summary</strong>
-            <span class="spacer"></span>
-            <span class="pill pill-ok">VERIFIED</span>
+            <span class="phone-title">donzyx-web-app / index.php</span>
+            <span class="pill pill-info">Full Web</span>
           </div>
-          <dl class="kv-list">
-            <div><dt>Package ID</dt><dd><code>com.donzyx.ide</code></dd></div>
-            <div><dt>Version</dt><dd><code>1.4.2-stable (Build 1084)</code></dd></div>
-            <div><dt>APK Size</dt><dd>65.45 MB (68,627,304 bytes)</dd></div>
-            <div><dt>Android Min / Target</dt><dd>API 28 (Android 9) / API 35</dd></div>
-            <div><dt>Screens &amp; Sheets</dt><dd>35 Routes (Groups A–E)</dd></div>
-            <div><dt>JVM Unit Tests</dt><dd><span class="text-ok">8 / 8 Passed</span></dd></div>
-            <div><dt>Compiler Warnings</dt><dd><span class="text-ok">0 Warnings / 0 Errors</span></dd></div>
-          </dl>
-          <a class="btn btn-secondary btn-full" href="releases/SHA256SUMS.txt" download>Download SHA256SUMS.txt</a>
+          <div class="phone-tabs">
+            <span class="active">index.php</span>
+            <span>main.py</span>
+            <span>main.cpp</span>
+          </div>
+          <pre class="phone-code"><span class="ln"> 1</span><span class="kw">&lt;?php</span>
+<span class="ln"> 2</span><span class="fn">session_start</span>();
+<span class="ln"> 3</span><span class="kw">require_once</span> <span class="str">'config.php'</span>;
+<span class="ln"> 4</span><span class="kw">?&gt;</span>
+<span class="ln"> 5</span><span class="tag">&lt;div class=</span><span class="str">"workspace"</span><span class="tag">&gt;</span>
+<span class="ln"> 6</span>  <span class="tag">&lt;h1&gt;</span>Donzyx IDE v1.4.2<span class="tag">&lt;/h1&gt;</span>
+<span class="ln"> 7</span>  <span class="tag">&lt;p&gt;</span>Server: 127.0.0.1:8080<span class="tag">&lt;/p&gt;</span>
+<span class="ln"> 8</span><span class="tag">&lt;/div&gt;</span></pre>
+          <div class="phone-ai">
+            <strong>Diff Ready • +2 -1</strong>
+            <span>Atomic rollback snapshot saved before write.</span>
+            <div class="phone-ai-actions">
+              <span class="mini-btn reject">Reject</span>
+              <span class="mini-btn approve">Approve &amp; Apply</span>
+            </div>
+          </div>
+          <div class="phone-keys">
+            <span>&lt;&gt;</span><span>{}</span><span>[]</span><span>()</span><span>;</span><span>$</span><span>TAB</span><span class="accent">AI</span>
+          </div>
         </aside>
+      </div>
+    </section>
+
+    <!-- Download APK + Scannable QR Code -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="card qr-section">
+          <div class="qr-card">
+            <img src="assets/donzyx-apk-qr.svg" alt="QR code to download Donzyx IDE v1.4.2 APK" width="216" height="216" />
+            <span class="qr-caption">Point your Android camera here</span>
+          </div>
+          <div class="qr-info">
+            <span class="pill pill-ok">DIRECT APK DOWNLOAD • VERIFIED BUILD</span>
+            <h2>Scan to Install Donzyx IDE</h2>
+            <p class="section-sub">
+              Scanning the QR code downloads <code>Donzyx-IDE-v1.4.2-debug.apk</code> straight from GitHub CDN to your Android 9+ (API 28+) device.
+            </p>
+            <dl class="kv-list">
+              <div><dt>Package ID</dt><dd><code>com.donzyx.ide</code></dd></div>
+              <div><dt>Version / Build</dt><dd><code>1.4.2-stable (1084)</code></dd></div>
+              <div><dt>File Size</dt><dd>65.45 MB (68,627,304 bytes)</dd></div>
+              <div><dt>Target ABI</dt><dd>Android 9–15 • ARM64 recommended</dd></div>
+            </dl>
+            <div class="checksum-box">
+              <div>
+                <span class="meta-label">SHA-256 Checksum</span>
+                <code id="apk-sha256">9361d61ac47c966089442a9adfd93265484016dc81b895f7f89ca4748a1bb3de</code>
+              </div>
+              <button type="button" class="btn-ghost" data-copy="#apk-sha256">Copy</button>
+            </div>
+            <div class="cta-row tight">
+              <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/main/releases/Donzyx-IDE-v1.4.2-debug.apk" download>
+                Direct Download APK
+              </a>
+              <a class="btn btn-secondary" href="releases/SHA256SUMS.txt" download>SHA256SUMS.txt</a>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -96,7 +150,7 @@
     <section id="stacks" class="section">
       <div class="container">
         <h2>4 First-Class Development Stacks</h2>
-        <p class="section-sub">Each stack ships with a project configurator, live tree preview, starter scaffolder, editor symbol bar, and dedicated runtime screen.</p>
+        <p class="section-sub">No one-size-fits-all templates. Every stack includes its own wizard, scaffolder, symbol bar, and runtime console.</p>
         <div class="grid-4">
           <article class="card stack-card stack-web">
             <span class="stack-tag">Full Web</span>
@@ -106,29 +160,29 @@
           <article class="card stack-card stack-apk">
             <span class="stack-tag">Android APK</span>
             <h3>Java, Kotlin &amp; Gradle</h3>
-            <p>Package ID validation, SDK selector, APK Builder pipeline status, Cloud Build (GitHub Actions) fallback indicator, and <code>FileProvider</code> installer.</p>
+            <p>Package ID validation, SDK selectors, APK Builder stages, Cloud Build fallback status, and <code>FileProvider</code> installer.</p>
           </article>
           <article class="card stack-card stack-python">
             <span class="stack-tag">Python</span>
             <h3>Python 3.11+, pip &amp; .venv</h3>
-            <p>Console, FastAPI, Flask, and AI/Data templates with <code>requirements.txt</code>, <code>.venv</code> markers, and interactive shell runner.</p>
+            <p>Console, FastAPI, Flask, and AI/Data scaffolds with <code>requirements.txt</code>, <code>.venv</code> markers, and shell console.</p>
           </article>
           <article class="card stack-card stack-cpp">
             <span class="stack-tag">C++ Native</span>
             <h3>C++17 / C++20 / C++23</h3>
-            <p>CMake, Makefile, Direct GCC, and Ninja templates with <code>-Wall -Wextra</code>, debug symbol flags, and build/run console.</p>
+            <p>CMake, Makefile, Direct GCC, and Ninja templates with <code>-Wall -Wextra</code>, debug flags, and build/run console.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Live Manifests Inspector -->
-    <section id="manifests" class="section">
+    <!-- Interactive Web Panel -->
+    <section id="panel" class="section">
       <div class="container">
         <div class="section-head">
           <div>
-            <h2>Remote Manifests Control Panel</h2>
-            <p class="section-sub">Live JSON manifests served directly from this repository for OTA updates, AI models, and Linux distributions.</p>
+            <h2>Web Panel &amp; Remote Manifests</h2>
+            <p class="section-sub">Inspect the live JSON manifests powering OTA updates, AI models, and Linux container metadata.</p>
           </div>
           <div class="tab-row" role="tablist" aria-label="Manifest files">
             <button type="button" class="tab-btn active" data-manifest="updates_manifest.json">Updates</button>
@@ -144,36 +198,37 @@
             <span class="t-dot green"></span>
             <code id="manifest-path">manifests/updates_manifest.json</code>
             <span class="spacer"></span>
-            <a id="manifest-raw" class="btn-ghost" href="manifests/updates_manifest.json" target="_blank" rel="noopener">Open Raw JSON</a>
+            <button type="button" class="btn-ghost" data-copy="#manifest-viewer">Copy JSON</button>
+            <a id="manifest-raw" class="btn-ghost" href="manifests/updates_manifest.json" target="_blank" rel="noopener">Raw</a>
           </div>
           <pre id="manifest-viewer" class="code-viewer">Loading manifest...</pre>
         </div>
       </div>
     </section>
 
-    <!-- Security & Architecture -->
+    <!-- Security & Phantom Process Fix -->
     <section id="security" class="section">
       <div class="container">
         <h2>Security &amp; Engineering Guarantees</h2>
         <div class="grid-3">
           <article class="card">
             <h3>PathSandbox Containment</h3>
-            <p>Every File Explorer operation, embedded HTTP file serve, and AI diff write enforces canonical path containment inside the project root.</p>
+            <p>All Explorer ops, embedded HTTP file serves, and AI diff writes enforce canonical path containment inside the project root.</p>
           </article>
           <article class="card">
             <h3>SecretRedactor &amp; Keystore</h3>
-            <p>API keys and GitHub PATs are stored via Android Keystore <code>AES-256-GCM</code> and automatically redacted from all runtime logs.</p>
+            <p>API keys and GitHub PATs use Android Keystore <code>AES-256-GCM</code> and are automatically redacted from runtime logs.</p>
           </article>
           <article class="card">
-            <h3>Network &amp; Privacy Hygiene</h3>
-            <p><code>usesCleartextTraffic="false"</code> globally (loopback/LAN only for dev preview). Privacy-safe <code>DNZ-XXXX-XXXX</code> Device ID — zero IMEI/MAC reads.</p>
+            <h3>Zero Fake Progress</h3>
+            <p>Typed <code>OperationState&lt;T&gt;</code> reports real bytes/steps or honest unconfigured status for external tools and keys.</p>
           </article>
         </div>
 
         <div class="card adb-card">
           <div>
             <h3>Android 12+ Phantom Process Killer Remediation</h3>
-            <p class="section-sub">If Android kills background shells with exit code <code>137</code>, run these commands via ADB:</p>
+            <p class="section-sub">Run via ADB if Android terminates background shells with exit code <code>137</code>:</p>
             <pre id="adb-fix" class="code-viewer compact">adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"
 adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
 adb shell settings put global settings_enable_monitor_phantom_procs false</pre>
@@ -183,25 +238,24 @@ adb shell settings put global settings_enable_monitor_phantom_procs false</pre>
       </div>
     </section>
 
-    <!-- Installation & Honest Limitations -->
-    <section id="install" class="section">
+    <!-- Access & Credentials Notice (Honest) -->
+    <section id="access" class="section">
       <div class="container grid-2">
         <div class="card">
-          <h2>Quick Install Guide</h2>
-          <ol class="steps">
-            <li>Download <code>Donzyx-IDE-v1.4.2-debug.apk</code> using the button above.</li>
-            <li>Optional: verify its SHA-256 checksum matches <code>releases/SHA256SUMS.txt</code>.</li>
-            <li>On your Android 9+ device, allow <em>Install unknown apps</em> for your browser or file manager.</li>
-            <li>Install and launch <strong>Donzyx IDE</strong>, complete diagnostics, and start coding or connect a BYOK / free-tier AI key in <code>Settings &gt; API Keys</code>.</li>
-          </ol>
+          <h2>Access &amp; Credentials</h2>
+          <p class="section-sub">Donzyx IDE ships with <strong>no hardcoded admin password</strong> and no hidden backend accounts.</p>
+          <ul class="bullet-list">
+            <li><strong>App Login:</strong> Use <em>Continue Offline</em> immediately, or register your own local profile + optional Biometric unlock.</li>
+            <li><strong>Unique Device ID:</strong> Auto-generated per install as <code>DNZ-XXXX-XXXX</code> (stored encrypted).</li>
+            <li><strong>AI Keys &amp; GitHub PAT:</strong> Enter your own free-tier keys (Gemini, OpenRouter, Groq, Cerebras, or LAN Ollama) inside <code>Settings &gt; API Keys</code>.</li>
+          </ul>
         </div>
         <div class="card">
           <h2>Honest Build Limitations</h2>
           <ul class="bullet-list">
-            <li><strong>PRoot RootFS &amp; native <code>libproot.so</code></strong> are not bundled inside the lightweight APK; until added/downloaded, shell uses Android <code>/system/bin/sh</code>.</li>
-            <li><strong>Local <code>.gguf</code> inference</strong> requires integrating the native <code>llama.cpp</code> binary and downloading a RAM-matched model.</li>
-            <li><strong>Cloud AI &amp; Cloud APK Build</strong> require user-supplied API keys or GitHub PAT configured inside the app.</li>
-            <li><strong>OAuth buttons</strong> show honest unconfigured status until client IDs are configured.</li>
+            <li><strong>PRoot RootFS &amp; <code>libproot.so</code></strong> are not bundled in the APK; shell falls back to Android <code>/system/bin/sh</code> until installed.</li>
+            <li><strong>Local <code>.gguf</code> inference</strong> requires integrating native <code>llama.cpp</code> binaries and downloading a RAM-matched model.</li>
+            <li><strong>OAuth (Google/GitHub/GitLab)</strong> displays unconfigured status until client IDs are supplied.</li>
           </ul>
         </div>
       </div>
