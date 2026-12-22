@@ -1,5 +1,6 @@
 package com.donzyx.ide
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -76,6 +77,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val appContainer = (application as DonzyxApplication).container
+        captureOAuthIntent(intent, appContainer)
 
         setContent {
             CompositionLocalProvider(LocalAppContainer provides appContainer) {
@@ -111,11 +113,25 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOAuthIntent(intent, (application as DonzyxApplication).container)
+    }
+
+    private fun captureOAuthIntent(intent: Intent?, container: AppContainer) {
+        val data = intent?.data ?: return
+        if (data.scheme == "donzyxide" && data.host == "auth") {
+            container.pendingOAuthUri.value = data
+        }
+    }
 }
 
 @Composable
 private fun DonzyxAppRoot(startDestination: String) {
+    val container = LocalAppContainer.current
     val navController = rememberNavController()
+    val pendingOAuth by container.pendingOAuthUri.collectAsState()
     val reduced = DonzyxThemeTokens.reduceMotion
     var toast by remember { mutableStateOf<ToastMessage?>(null) }
 
@@ -128,6 +144,27 @@ private fun DonzyxAppRoot(startDestination: String) {
 
     val showToast: (String, Boolean) -> Unit = { text, isError ->
         toast = ToastMessage(text = text, isError = isError, isSuccess = !isError)
+    }
+
+    LaunchedEffect(pendingOAuth) {
+        val uri = pendingOAuth ?: return@LaunchedEffect
+        container.pendingOAuthUri.value = null
+        showToast("Verifying Google sign-in...", false)
+        val res = container.authService.completeOAuthCallback(uri)
+        when (res) {
+            is com.donzyx.ide.core.auth.AuthResult.Success -> {
+                container.settingsStore.setDisplayName(res.session.displayName)
+                container.settingsStore.setHasRegisteredAccount(true)
+                container.settingsStore.setOnboardingStep(com.donzyx.ide.core.data.datastore.OnboardingStep.DEVICE_CHECK)
+                showToast("Signed in as ${res.session.email}", false)
+                navController.navigate(Routes.DIAGNOSTICS) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+            is com.donzyx.ide.core.auth.AuthResult.Failure -> {
+                showToast(res.message, true)
+            }
+        }
     }
 
     val animMs = if (reduced) 0 else MotionDurations.NORMAL

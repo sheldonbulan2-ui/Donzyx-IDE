@@ -1,16 +1,14 @@
 {
-  "latestVersion": "1.4.3-stable",
-  "latestVersionCode": 1085,
+  "latestVersion": "1.4.4-stable",
+  "latestVersionCode": 1086,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-22",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.3-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.4-debug.apk",
   "changelog": [
-    "Removed Continue Offline bypass; added real HTTP network authentication with loading overlay & error retry",
-    "Strict biometric gating (only after account registration + opt-in + API 26-35 safe check)",
-    "Bundled real Android PRoot binaries (libproot.so, libtalloc.so, libandroid-shmem.so, loaders) for arm64-v8a & armeabi-v7a",
-    "Real Ubuntu 24.04.5 / Debian 12 / Alpine 3.20.3 RootFS streaming download, SHA-256 verification & Commons Compress tar.gz/tar.xz extraction",
-    "Real PRoot apt-get/apk toolchain install with live stdout/stderr streaming, ForegroundService WakeLock, and real exit-code verification gate",
-    "Fixed Android 8.0+ (API 26-35) permission crashes, MANAGE_EXTERNAL_STORAGE, POST_NOTIFICATIONS, READ_MEDIA_IMAGES, permanent denial dialog & auto-back bug",
-    "Upgraded AI Router: OpenAI-compat + Gemini REST + Anthropic Messages API SSE streaming, Base64 Vision attachments, LocalLlamaEngine GGUF manager, real Tool Calling agent, and deployable Free Relay Worker"
+    "Preconfigured Supabase Auth (project URL + publishable key only; zero DB passwords in APK)",
+    "Fixed modern Supabase sb_publishable_ key header handling (apikey header)",
+    "Added real Google OAuth deep-link callback (donzyxide://auth/callback) with live provider status check",
+    "Verified real PRoot Android binaries (arm64-v8a & armeabi-v7a) and real RootFS download/extraction",
+    "Android 8.0-15 (API 26-35) crash-safe permissions, DataStore step persistence, and multi-protocol AI router"
   ]
 }

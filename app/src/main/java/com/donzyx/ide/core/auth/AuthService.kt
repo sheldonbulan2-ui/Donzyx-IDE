@@ -3,6 +3,8 @@ package com.donzyx.ide.core.auth
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import com.donzyx.ide.BuildConfig
 import com.donzyx.ide.core.logging.DonzyxLogger
 import com.donzyx.ide.core.security.KeystoreManager
 import kotlinx.coroutines.Dispatchers
@@ -12,13 +14,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-
-data class AuthConfig(
-    val baseUrl: String,
-    val apiKey: String = "",
-    val mode: AuthBackendMode = AuthBackendMode.REST
-)
 
 enum class AuthBackendMode(val label: String) {
     REST("Custom REST API"),
@@ -39,11 +36,18 @@ sealed interface AuthResult {
     data class Failure(val message: String, val httpCode: Int? = null, val needsServerConfig: Boolean = false) : AuthResult
 }
 
+data class SupabaseAuthStatus(
+    val reachable: Boolean,
+    val emailEnabled: Boolean = false,
+    val googleEnabled: Boolean = false,
+    val autoConfirmEmail: Boolean = false,
+    val error: String? = null
+)
+
 /**
- * Real asynchronous network authentication client.
- * - Zero fake delays
- * - Zero offline bypasses
- * - Requires real ConnectivityManager internet + real HTTP 200/201 response
+ * Real asynchronous network authentication client preconfigured for Supabase Auth
+ * (public URL + publishable key only — zero DB passwords or service_role secrets).
+ * Supports Email/Password Sign-Up, Sign-In, and Google OAuth via deep link callback.
  */
 class AuthService(
     private val context: Context,
@@ -68,12 +72,125 @@ class AuthService(
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
     }
 
-    fun currentBaseUrl(): String = keystore.getString(KeystoreManager.KEY_AUTH_BASE_URL).orEmpty().trim()
-    fun currentApiKey(): String = keystore.getString(KeystoreManager.KEY_AUTH_API_KEY).orEmpty().trim()
+    fun currentBaseUrl(): String =
+        keystore.getString(KeystoreManager.KEY_AUTH_BASE_URL)?.trim()?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.SUPABASE_URL
+
+    fun currentApiKey(): String =
+        keystore.getString(KeystoreManager.KEY_AUTH_API_KEY)?.trim()?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.SUPABASE_PUBLISHABLE_KEY
 
     fun saveAuthServerConfig(baseUrl: String, apiKey: String) {
         keystore.putString(KeystoreManager.KEY_AUTH_BASE_URL, baseUrl.trim().trimEnd('/'))
         keystore.putString(KeystoreManager.KEY_AUTH_API_KEY, apiKey.trim())
+    }
+
+    fun isSupabaseConfigured(): Boolean {
+        val url = currentBaseUrl()
+        return url.contains("supabase.co", true) || url.contains("/auth/v1", true)
+    }
+
+    suspend fun fetchSupabaseStatus(): SupabaseAuthStatus = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext SupabaseAuthStatus(reachable = false, error = "No internet connection")
+        }
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val req = Request.Builder()
+            .url("$root/auth/v1/settings")
+            .header("apikey", apiKey)
+            .get()
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext SupabaseAuthStatus(reachable = false, error = "HTTP ${resp.code}")
+                }
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val ext = obj.optJSONObject("external")
+                SupabaseAuthStatus(
+                    reachable = true,
+                    emailEnabled = ext?.optBoolean("email", false) == true,
+                    googleEnabled = ext?.optBoolean("google", false) == true,
+                    autoConfirmEmail = obj.optBoolean("mailer_autoconfirm", false)
+                )
+            }
+        }.getOrElse {
+            SupabaseAuthStatus(reachable = false, error = it.message)
+        }
+    }
+
+    fun buildGoogleOAuthUrl(deviceId: String): String {
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val redirect = URLEncoder.encode(BuildConfig.OAUTH_REDIRECT_URI, "UTF-8")
+        return "$root/auth/v1/authorize?provider=google&redirect_to=$redirect&device_id=$deviceId"
+    }
+
+    /**
+     * Parses `donzyxide://auth/callback#access_token=...&refresh_token=...` returned
+     * by Supabase Google OAuth, verifies the token via `GET /auth/v1/user`, and persists it.
+     */
+    suspend fun completeOAuthCallback(uri: Uri): AuthResult = withContext(Dispatchers.IO) {
+        val params = parseCallbackParams(uri)
+        val errDesc = params["error_description"] ?: params["error"]
+        if (!errDesc.isNullOrBlank()) {
+            return@withContext AuthResult.Failure(errDesc.replace('+', ' '))
+        }
+        val accessToken = params["access_token"].orEmpty().trim()
+        val refreshToken = params["refresh_token"].orEmpty().trim()
+        if (accessToken.isBlank()) {
+            return@withContext AuthResult.Failure("Google sign-in callback did not include an access token. Ensure Implicit flow or redirect URL donzyxide://auth/callback is enabled in Supabase.")
+        }
+
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val req = Request.Builder()
+            .url("$root/auth/v1/user")
+            .header("apikey", apiKey)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        try {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext AuthResult.Failure(parseServerError(resp.code, raw), httpCode = resp.code)
+                }
+                val obj = JSONObject(raw)
+                val email = obj.optString("email").ifBlank { "user@google" }
+                val meta = obj.optJSONObject("user_metadata")
+                val name = meta?.optString("full_name").orEmpty()
+                    .ifBlank { meta?.optString("name").orEmpty() }
+                    .ifBlank { meta?.optString("display_name").orEmpty() }
+                    .ifBlank { email.substringBefore("@") }
+                val userId = obj.optString("id").ifBlank { "usr-${email.hashCode()}" }
+                val session = AuthSession(userId, email, name, accessToken, refreshToken)
+                persistSession(session)
+                DonzyxLogger.info("AUTH", "Google OAuth session verified for $email")
+                AuthResult.Success(session)
+            }
+        } catch (e: Exception) {
+            DonzyxLogger.error("AUTH", "OAuth user verification failed", e)
+            AuthResult.Failure("Failed verifying Google session: ${e.message}")
+        }
+    }
+
+    private fun parseCallbackParams(uri: Uri): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        uri.query?.split('&')?.forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                map[Uri.decode(pair.substring(0, idx))] = Uri.decode(pair.substring(idx + 1))
+            }
+        }
+        uri.fragment?.split('&')?.forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                map[Uri.decode(pair.substring(0, idx))] = Uri.decode(pair.substring(idx + 1))
+            }
+        }
+        return map
     }
 
     suspend fun register(
@@ -115,7 +232,7 @@ class AuthService(
         val apiKey = currentApiKey()
         if (baseUrl.isBlank()) {
             return@withContext AuthResult.Failure(
-                message = "Authentication server is not configured yet. Tap \"Server Config\" to enter your Supabase, Firebase, or REST Auth URL.",
+                message = "Authentication server is not configured yet.",
                 needsServerConfig = true
             )
         }
@@ -148,7 +265,7 @@ class AuthService(
 
                 val session = parseSession(detectedMode, obj, email, displayName)
                     ?: return@withContext AuthResult.Failure(
-                        if (isRegister) "Account created, please verify your email before signing in."
+                        if (isRegister) "Account created! Please check your email inbox and click the confirmation link before signing in."
                         else "Server response did not contain a valid session access token.",
                         httpCode = response.code
                     )
@@ -159,7 +276,7 @@ class AuthService(
             }
         } catch (e: java.net.SocketTimeoutException) {
             DonzyxLogger.warn("AUTH", "Auth request timed out: ${e.message}")
-            AuthResult.Failure("Connection timed out after 30s. Check your internet speed or server URL and retry.")
+            AuthResult.Failure("Connection timed out after 30s. Check your internet speed and retry.")
         } catch (e: java.io.IOException) {
             DonzyxLogger.warn("AUTH", "Auth network error: ${e.message}")
             AuthResult.Failure("Network error: ${e.message ?: "Unable to reach authentication server"}")
@@ -189,7 +306,10 @@ class AuthService(
             val hdr = mutableMapOf("Content-Type" to "application/json")
             if (apiKey.isNotBlank()) {
                 hdr["apikey"] = apiKey
-                hdr["Authorization"] = "Bearer $apiKey"
+                // Modern sb_publishable_ keys must be sent in `apikey` header (not as Bearer JWT)
+                if (!apiKey.startsWith("sb_publishable_")) {
+                    hdr["Authorization"] = "Bearer $apiKey"
+                }
             }
             Triple(path, body, hdr)
         }

@@ -19,8 +19,10 @@ import com.donzyx.ide.engine.terminal.PtySessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import android.net.Uri
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -50,6 +52,7 @@ class AppContainer(val context: Context) {
         downloader = downloader
     )
     val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
+    val pendingOAuthUri = MutableStateFlow<Uri?>(null)
 
     val deviceId: String by lazy {
         val androidId = runCatching {

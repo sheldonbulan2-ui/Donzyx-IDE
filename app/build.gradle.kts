@@ -14,8 +14,12 @@ android {
         applicationId = "com.donzyx.ide"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1085
-        versionName = "1.4.3-stable"
+        versionCode = 1086
+        versionName = "1.4.4-stable"
+
+        buildConfigField("String", "SUPABASE_URL", "\"https://evipiujzeteulwrhefvg.supabase.co\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_Q9Zpa9C-zzlfPymDFmH9mw_p35no4DX\"")
+        buildConfigField("String", "OAUTH_REDIRECT_URI", "\"donzyxide://auth/callback\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

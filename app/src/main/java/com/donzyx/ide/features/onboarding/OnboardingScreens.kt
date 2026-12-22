@@ -3,6 +3,8 @@ package com.donzyx.ide.features.onboarding
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -443,6 +445,42 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(Modifier.height(DonzyxSpacing.sm))
+                DonzyxButton(
+                    text = "Continue with Google",
+                    variant = ButtonVariant.Secondary,
+                    enabled = !isLoading,
+                    onClick = {
+                        if (!container.authService.isNetworkAvailable()) {
+                            errorMsg = "No internet connection. Connect to Wi-Fi or mobile data first."
+                            return@DonzyxButton
+                        }
+                        isLoading = true
+                        errorMsg = null
+                        scope.launch {
+                            val st = container.authService.fetchSupabaseStatus()
+                            isLoading = false
+                            when {
+                                !st.reachable -> {
+                                    errorMsg = "Could not reach Supabase Auth (${st.error ?: "offline"})."
+                                }
+                                !st.googleEnabled -> {
+                                    errorMsg = "Google Sign-In is not enabled yet in Supabase Dashboard. Go to Authentication → Providers → Google, enable it, and add Redirect URL: donzyxide://auth/callback"
+                                }
+                                else -> {
+                                    val authUrl = container.authService.buildGoogleOAuthUrl(deviceId)
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                                    }.onFailure {
+                                        errorMsg = "No browser available to complete Google sign-in: ${it.message}"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 if (showBiometricButton) {
                     Spacer(Modifier.height(DonzyxSpacing.sm))
                     DonzyxButton(
@@ -455,8 +493,12 @@ fun AuthScreen(
                 }
 
                 Spacer(Modifier.height(DonzyxSpacing.md))
+                DonzyxBadge(
+                    text = if (container.authService.isSupabaseConfigured()) "Supabase Connected" else "Custom Auth Server",
+                    color = if (container.authService.isSupabaseConfigured()) c.success else c.info
+                )
                 DonzyxButton(
-                    text = if (container.authService.currentBaseUrl().isBlank()) "Configure Auth Server URL" else "Auth Server Settings",
+                    text = "Auth Server Settings",
                     variant = ButtonVariant.Ghost,
                     leadingIcon = Icons.Rounded.Dns,
                     onClick = { showServerDialog = true }
