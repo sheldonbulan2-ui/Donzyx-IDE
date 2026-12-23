@@ -204,7 +204,9 @@ fun AiChatScreen(
             container.database.chatDao().upsertMessage(
                 ChatMessageEntity(UUID.randomUUID().toString(), threadId, "user", text)
             )
-            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim().orEmpty()
+            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: com.donzyx.ide.BuildConfig.FREE_RELAY_URL
             val freeMatch = freeModels.firstOrNull { it.id == settings.activeModelId }
             val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
 
@@ -225,7 +227,8 @@ fun AiChatScreen(
                 relayUrl.isNotBlank() -> {
                     endpoint = relayUrl
                     protocol = "OPENAI_COMPAT"
-                    apiKey = null
+                    // Send logged-in user's Supabase JWT so the Cloudflare relay enforces 100k tokens/day per user
+                    apiKey = container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
                 }
                 else -> {
                     endpoint = freeMatch?.endpoint ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
@@ -568,10 +571,14 @@ fun AiAgentScreen(
         agentLog = "Dispatching autonomous prompt to ${settings.activeModelName}..."
 
         scope.launch {
-            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim().orEmpty()
+            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: com.donzyx.ide.BuildConfig.FREE_RELAY_URL
             val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
-            val endpoint = customMatch?.baseUrl ?: relayUrl.ifBlank { "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" }
-            val apiKey = customMatch?.let { container.keystore.getApiKey(it.id) } ?: container.keystore.getApiKey(settings.activeModelId)
+            val endpoint = customMatch?.baseUrl ?: relayUrl
+            val apiKey = customMatch?.let { container.keystore.getApiKey(it.id) }
+                ?: container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
+                ?: container.keystore.getApiKey(settings.activeModelId)
             val root = File(proj.rootPath)
             val fileList = root.walkTopDown().maxDepth(2).filter { it.isFile }.map { it.relativeTo(root).path }.take(30).joinToString(", ")
 
@@ -917,7 +924,12 @@ fun ApiKeysScreen(
     var modelId by remember { mutableStateOf("gemini-2.5-flash") }
     var protocol by remember { mutableStateOf("GEMINI_REST") }
     var apiKeyInput by remember { mutableStateOf("") }
-    var relayUrl by remember { mutableStateOf(container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL).orEmpty()) }
+    var relayUrl by remember {
+        mutableStateOf(
+            container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.takeIf { it.isNotBlank() }
+                ?: com.donzyx.ide.BuildConfig.FREE_RELAY_URL
+        )
+    }
     var githubPat by remember { mutableStateOf(container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN).orEmpty()) }
     var testingId by remember { mutableStateOf<String?>(null) }
 
@@ -935,9 +947,9 @@ fun ApiKeysScreen(
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Donzyx Free Relay Proxy URL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 Spacer(Modifier.height(4.dp))
-                Text("Deploy server/donzyx-free-relay/ to Cloudflare Workers and paste its HTTPS URL here.", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                Text("Pre-configured with Cloudflare Workers (Gemini • 100k tokens/day per logged-in user). Override only if self-hosting.", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
                 Spacer(Modifier.height(6.dp))
-                DonzyxTextField(value = relayUrl, onValueChange = { relayUrl = it }, label = "Relay Endpoint URL", placeholder = "https://donzyx-free-relay.your-name.workers.dev")
+                DonzyxTextField(value = relayUrl, onValueChange = { relayUrl = it }, label = "Relay Endpoint URL", placeholder = com.donzyx.ide.BuildConfig.FREE_RELAY_URL)
                 Spacer(Modifier.height(8.dp))
                 DonzyxButton("Save Relay URL", variant = ButtonVariant.Secondary, onClick = {
                     container.keystore.putString(KeystoreManager.KEY_FREE_RELAY_URL, relayUrl.trim())

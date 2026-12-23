@@ -1,12 +1,12 @@
 {
-  "latestVersion": "1.4.8-stable",
-  "latestVersionCode": 1090,
+  "latestVersion": "1.4.9-stable",
+  "latestVersionCode": 1091,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.8-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.9-debug.apk",
   "changelog": [
-    "Faster Linux install: Acquire::Languages=none, --no-install-recommends, auto dpkg recovery, and apt-get clean",
-    "Added ≤4 GB RAM Lite Profile (900 MB min storage, lighter core toolchain) for smooth low-end device installs",
-    "Added automatic 1-shot self-healing retry and device-aware 'What to do' error diagnostics (storage, OOM, DNS, locks, Phantom Killer)"
+    "Pre-wired built-in Cloudflare Workers Free AI Relay (Gemini • 100,000 tokens/day per logged-in Supabase user) out of the box",
+    "AI Chat and Agent screens now automatically attach the user's Supabase JWT Bearer token for real per-user quota tracking",
+    "Includes all v1.4.8 upgrades: fast APT, ≤4 GB RAM Lite Profile, self-healing retry, View Logs persistence, spring UI, 6-digit anytime OTP & Forgot Password"
   ]
 }

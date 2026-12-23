@@ -14,12 +14,13 @@ android {
         applicationId = "com.donzyx.ide"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1090
-        versionName = "1.4.8-stable"
+        versionCode = 1091
+        versionName = "1.4.9-stable"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://evipiujzeteulwrhefvg.supabase.co\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_Q9Zpa9C-zzlfPymDFmH9mw_p35no4DX\"")
         buildConfigField("String", "OAUTH_REDIRECT_URI", "\"donzyxide://auth/callback\"")
+        buildConfigField("String", "FREE_RELAY_URL", "\"https://donzyx-free-relay.sheldonbulan2.workers.dev\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
