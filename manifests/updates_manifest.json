@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.1.0-stable",
-  "latestVersionCode": 1110,
+  "latestVersion": "2.1.1-stable",
+  "latestVersionCode": 1111,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.1.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.1.1-debug.apk",
   "changelog": [
-    "Termux-style Terminal: auto-detects verified PRoot RootFS, persistent cd across commands, live stdin (Python input()), history arrows, extra-keys bar, font zoom",
-    "Light/Dark/OLED Code Editor fix: crisp white canvas in Light mode with real multi-language syntax highlighting (Python, C/C++, Web/PHP, Kotlin/Java, Bash) and high-contrast Termux colors",
-    "Ask AI & Agent connected directly to active project folder (tree + entry preview + inline Diff/Apply cards); real PHP/Node PRoot servers, C++ compile & run, and GitHub Actions APK Cloud Build status"
+    "Fixed microphone auto-back crash: added Android 11+ <queries> for RecognitionService, deferred SpeechRecognizer creation until RECORD_AUDIO is granted, added System Voice Input fallback",
+    "Updated built-in Cloudflare Free AI Relay to gemini-3.5-flash-lite (fixing HTTP 404 on gemini-2.5-flash) with async TiDB quota writes",
+    "Includes all v2.1.0 features: Termux-style terminal + stdin, Light/Dark/OLED syntax highlighting, Ask AI folder connection, real PHP/Node/C++/APK pipelines"
   ]
 }

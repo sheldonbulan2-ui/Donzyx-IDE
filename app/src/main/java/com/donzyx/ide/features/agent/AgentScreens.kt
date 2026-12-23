@@ -1016,46 +1016,126 @@ fun VoiceCodingScreen(
     val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
     var listening by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Ready") }
     var transcript by remember { mutableStateOf("Tap the microphone button to speak a coding prompt.") }
-    val recognizer = remember {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
-    }
+    var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
-        onDispose { recognizer?.destroy() }
+        onDispose {
+            runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+        }
+    }
+
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        listening = false
+        statusText = "Ready"
+        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            transcript = spoken
+            onToast("Captured voice prompt", false)
+        }
+    }
+
+    fun launchSystemVoiceDialog() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your coding prompt...")
+        }
+        runCatching {
+            systemVoiceLauncher.launch(intent)
+        }.onFailure {
+            statusText = "Unavailable"
+            onToast("No speech recognition app found on this device. Install Google app or Speech Services by Google.", true)
+        }
+    }
+
+    fun friendlySpeechError(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio recording error"
+        SpeechRecognizer.ERROR_CLIENT -> "Speech client error — try system voice popup"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during speech recognition"
+        SpeechRecognizer.ERROR_NO_MATCH -> "No speech detected — try speaking closer"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy — tap again"
+        SpeechRecognizer.ERROR_SERVER -> "Speech service error — try again"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Timed out waiting for speech"
+        else -> "Speech error ($code)"
     }
 
     fun startSpeechInternal() {
-        if (recognizer == null) {
-            onToast("Speech recognition service unavailable on this device", true)
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            // Fallback immediately to system voice dialog (works on more OEM ROMs!)
+            launchSystemVoiceDialog()
             return
         }
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { listening = true }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { listening = false }
-            override fun onError(error: Int) { listening = false; onToast("Speech error code $error", true) }
-            override fun onResults(results: Bundle?) {
-                listening = false
-                transcript = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: transcript
+        runCatching {
+            recognizer?.destroy()
+            val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    listening = true
+                    statusText = "Listening..."
+                }
+                override fun onBeginningOfSpeech() { statusText = "Hearing speech..." }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    listening = false
+                    statusText = "Processing..."
+                }
+                override fun onError(error: Int) {
+                    listening = false
+                    statusText = "Ready"
+                    if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER) {
+                        onToast("${friendlySpeechError(error)}. Opening fallback...", false)
+                        launchSystemVoiceDialog()
+                    } else {
+                        onToast(friendlySpeechError(error), error != SpeechRecognizer.ERROR_NO_MATCH)
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    listening = false
+                    statusText = "Ready"
+                    transcript = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: transcript
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!p.isNullOrBlank()) transcript = p
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             }
-            override fun onPartialResults(partialResults: Bundle?) {
-                val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!p.isNullOrBlank()) transcript = p
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            recognizer = sr
+            sr.startListening(intent)
+        }.onFailure { err ->
+            listening = false
+            statusText = "Ready"
+            onToast("Direct mic failed (${err.message ?: "error"}). Opening system voice...", false)
+            launchSystemVoiceDialog()
         }
-        runCatching { recognizer.startListening(intent) }.onFailure { onToast("Unable to start voice recognition", true) }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startSpeechInternal() else onToast("Microphone permission denied", true)
+        if (granted) {
+            startSpeechInternal()
+        } else {
+            val activity = context as? androidx.fragment.app.FragmentActivity
+            val canAskAgain = activity != null &&
+                androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+            if (!canAskAgain) {
+                showSettingsDialog = true
+            } else {
+                onToast("Microphone permission denied", true)
+            }
+        }
     }
 
     fun startListening() {
@@ -1078,7 +1158,7 @@ fun VoiceCodingScreen(
             contentAlignment = Alignment.Center
         ) { DonzyxLogoMark(size = 76.dp) }
         Spacer(Modifier.height(DonzyxSpacing.md))
-        Text(if (listening) "Listening..." else "Ready", style = MaterialTheme.typography.headlineSmall, color = c.info)
+        Text(statusText, style = MaterialTheme.typography.headlineSmall, color = c.info)
         Spacer(Modifier.height(DonzyxSpacing.md))
         VoiceWaveformCanvas(isActive = listening && !muted, modifier = Modifier.fillMaxWidth().height(92.dp).padding(horizontal = DonzyxSpacing.lg))
         Spacer(Modifier.height(DonzyxSpacing.md))
@@ -1091,7 +1171,13 @@ fun VoiceCodingScreen(
                 Box(contentAlignment = Alignment.Center) { Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute", tint = c.textPrimary) }
             }
             Surface(shape = CircleShape, color = c.accent, modifier = Modifier.size(64.dp).clickable {
-                if (listening) { recognizer?.stopListening(); listening = false } else startListening()
+                if (listening) {
+                    runCatching { recognizer?.stopListening() }
+                    listening = false
+                    statusText = "Ready"
+                } else {
+                    startListening()
+                }
             }) {
                 Box(contentAlignment = Alignment.Center) { Icon(if (listening) Icons.Rounded.Pause else Icons.Rounded.Mic, "Toggle Listen", tint = Color.White, modifier = Modifier.size(28.dp)) }
             }
@@ -1099,7 +1185,32 @@ fun VoiceCodingScreen(
                 Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Keyboard, "Keyboard", tint = c.textPrimary) }
             }
         }
+        Spacer(Modifier.height(DonzyxSpacing.md))
+        TextButton(onClick = ::launchSystemVoiceDialog) {
+            Text("Use System Voice Input", color = c.accent, style = MaterialTheme.typography.labelMedium)
+        }
         Spacer(Modifier.weight(1f))
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("Microphone Permission Required") },
+            text = { Text("Microphone access was permanently denied. Open App Settings to enable Microphone for Voice Coding Mode.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSettingsDialog = false
+                    runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        )
+                    }
+                }) { Text("Open App Settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("Close") }
+            }
+        )
     }
 }
 
@@ -1116,7 +1227,7 @@ fun ApiKeysScreen(
     var showAdd by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("Google Gemini Free") }
     var baseUrl by remember { mutableStateOf("https://generativelanguage.googleapis.com") }
-    var modelId by remember { mutableStateOf("gemini-2.5-flash") }
+    var modelId by remember { mutableStateOf("gemini-3.5-flash-lite") }
     var protocol by remember { mutableStateOf("GEMINI_REST") }
     var apiKeyInput by remember { mutableStateOf("") }
     var relayUrl by remember {
