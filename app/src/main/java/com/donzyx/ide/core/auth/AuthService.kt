@@ -297,6 +297,59 @@ class AuthService(
         }
     }
 
+    suspend fun changePassword(currentPassword: String, newPassword: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) return@withContext Result.failure(IllegalStateException("No internet connection."))
+        val token = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN).orEmpty().trim()
+        if (token.isBlank()) return@withContext Result.failure(IllegalStateException("You must be signed in to change your password."))
+        val body = JSONObject()
+            .put("current_password", currentPassword)
+            .put("new_password", newPassword)
+        val req = Request.Builder()
+            .url("${currentBaseUrl()}/api/auth/change-password")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(parseError(resp.code, raw))
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                val upgradedToken = obj?.optString("access_token").orEmpty()
+                if (upgradedToken.isNotBlank()) {
+                    keystore.putString(KeystoreManager.KEY_SESSION_TOKEN, upgradedToken)
+                }
+                obj?.optString("message")?.takeIf { it.isNotBlank() } ?: "Password updated successfully."
+            }
+        }
+    }
+
+    suspend fun updateProfileName(displayName: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) return@withContext Result.failure(IllegalStateException("No internet connection."))
+        val token = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN).orEmpty().trim()
+        if (token.isBlank()) return@withContext Result.failure(IllegalStateException("Not signed in."))
+        val body = JSONObject().put("display_name", displayName.trim())
+        val req = Request.Builder()
+            .url("${currentBaseUrl()}/api/auth/profile")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(parseError(resp.code, raw))
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                val upgradedToken = obj?.optString("access_token").orEmpty()
+                if (upgradedToken.isNotBlank()) {
+                    keystore.putString(KeystoreManager.KEY_SESSION_TOKEN, upgradedToken)
+                }
+                keystore.putString(KeystoreManager.KEY_AUTH_NAME, displayName.trim())
+                displayName.trim()
+            }
+        }
+    }
+
     private fun postAuth(
         path: String,
         body: JSONObject,

@@ -70,6 +70,7 @@ data class AppSettings(
     val currentOnboardingStep: OnboardingStep = OnboardingStep.SPLASH,
     val environmentInstalled: Boolean = false,
     val displayName: String = "Developer",
+    val avatarPath: String = "",
     val hasRegisteredAccount: Boolean = false,
     val biometricEnabled: Boolean = false,
     val lastUpdateCheckMs: Long = 0L
@@ -99,6 +100,7 @@ class SettingsDataStore(private val context: Context) {
         val CURRENT_ONBOARDING_STEP = stringPreferencesKey("current_onboarding_step")
         val ENVIRONMENT_INSTALLED = booleanPreferencesKey("environment_installed")
         val DISPLAY_NAME = stringPreferencesKey("display_name")
+        val AVATAR_PATH = stringPreferencesKey("avatar_path")
         val HAS_REGISTERED_ACCOUNT = booleanPreferencesKey("has_registered_account")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val LAST_UPDATE_CHECK_MS = stringPreferencesKey("last_update_check_ms")
@@ -130,6 +132,7 @@ class SettingsDataStore(private val context: Context) {
                 ?: OnboardingStep.SPLASH,
             environmentInstalled = prefs[Keys.ENVIRONMENT_INSTALLED] ?: false,
             displayName = prefs[Keys.DISPLAY_NAME] ?: "Developer",
+            avatarPath = prefs[Keys.AVATAR_PATH] ?: "",
             hasRegisteredAccount = prefs[Keys.HAS_REGISTERED_ACCOUNT] ?: false,
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS]?.toLongOrNull() ?: 0L
@@ -191,6 +194,7 @@ class SettingsDataStore(private val context: Context) {
     }
     suspend fun setEnvironmentInstalled(done: Boolean) { context.dataStore.edit { it[Keys.ENVIRONMENT_INSTALLED] = done } }
     suspend fun setDisplayName(name: String) { context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().ifEmpty { "Developer" } } }
+    suspend fun setAvatarPath(path: String) { context.dataStore.edit { it[Keys.AVATAR_PATH] = path } }
     suspend fun setHasRegisteredAccount(registered: Boolean) { context.dataStore.edit { it[Keys.HAS_REGISTERED_ACCOUNT] = registered } }
     suspend fun setAutoApproveAgent(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_APPROVE_AGENT] = enabled } }
     suspend fun setAutoSaveEditor(enabled: Boolean) { context.dataStore.edit { it[Keys.AUTO_SAVE_EDITOR] = enabled } }

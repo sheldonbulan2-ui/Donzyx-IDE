@@ -31,8 +31,23 @@ interface ChatDao {
     @Query("SELECT * FROM chat_threads ORDER BY updatedAtMs DESC")
     fun observeThreads(): Flow<List<ChatThreadEntity>>
 
+    @Query("SELECT * FROM chat_threads WHERE archived = 0 ORDER BY updatedAtMs DESC")
+    fun observeActiveThreads(): Flow<List<ChatThreadEntity>>
+
+    @Query("SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updatedAtMs DESC")
+    fun observeArchivedThreads(): Flow<List<ChatThreadEntity>>
+
+    @Query("SELECT * FROM chat_threads WHERE id = :threadId LIMIT 1")
+    suspend fun getThreadById(threadId: String): ChatThreadEntity?
+
+    @Query("UPDATE chat_threads SET archived = :archived, updatedAtMs = :updatedAtMs WHERE id = :threadId")
+    suspend fun setArchived(threadId: String, archived: Boolean, updatedAtMs: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM chat_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC")
     fun observeMessages(threadId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC")
+    suspend fun getMessagesOnce(threadId: String): List<ChatMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertThread(thread: ChatThreadEntity)

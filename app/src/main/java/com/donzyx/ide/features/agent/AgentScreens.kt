@@ -42,10 +42,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -131,9 +133,11 @@ import com.donzyx.ide.engine.ai.AiRequestConfig
 import com.donzyx.ide.engine.ai.DiffEngine
 import com.donzyx.ide.engine.ai.DiffLineKind
 import com.donzyx.ide.engine.ai.ImageAttachment
+import com.donzyx.ide.engine.ai.ResolvedTurnConfig
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -151,8 +155,32 @@ fun AiChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
-    val threadId = "default-thread"
-    val messages by container.database.chatDao().observeMessages(threadId).collectAsState(initial = emptyList())
+    val turnState by container.chatTurnController.state.collectAsState()
+    val activeThreads by container.database.chatDao().observeActiveThreads().collectAsState(initial = emptyList())
+    val threadId = turnState.activeThreadId
+    val messages by remember(threadId) {
+        if (threadId != null) container.database.chatDao().observeMessages(threadId) else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val displayMessages = remember(messages, turnState.optimisticMessages, turnState.activeThreadId, turnState.draftTurnId) {
+        val seenIds = messages.map { it.id }.toHashSet()
+        val extra = turnState.optimisticMessages
+            .filter { opt -> opt.id !in seenIds }
+            .map { opt ->
+                ChatMessageEntity(
+                    id = opt.id,
+                    threadId = opt.threadId,
+                    role = opt.role,
+                    content = opt.content,
+                    createdAtMs = opt.createdAtMs
+                )
+            }
+        (messages + extra).sortedBy { it.createdAtMs }
+    }
+    val sending = turnState.sending
+    val streamingText = turnState.streamingText
+    val errorBanner = turnState.turnError
+    var showThreadsDialog by remember { mutableStateOf(false) }
+
     val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val allDiffs by container.database.diffSnapshotDao().observeAll().collectAsState(initial = emptyList())
@@ -165,9 +193,6 @@ fun AiChatScreen(
     var freeModels by remember { mutableStateOf<List<FreeModelEntry>>(emptyList()) }
     var localModels by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
     var prompt by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
-    var errorBanner by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var chatMode by remember {
@@ -178,7 +203,6 @@ fun AiChatScreen(
         )
     }
     var showModeMenu by remember { mutableStateOf(false) }
-    var activeChatJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pendingImages = remember { mutableStateListOf<ImageAttachment>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     val projectFiles = remember(activeProject) {
@@ -290,81 +314,91 @@ fun AiChatScreen(
         }
     }
 
-    fun sendMessage() {
-        val text = prompt.trim()
-        if ((text.isEmpty() && pendingImages.isEmpty()) || sending) return
+    fun sendMessage(retryText: String? = null) {
+        val text = (retryText ?: prompt).trim()
+        val imagesSnapshot = if (retryText != null) emptyList() else pendingImages.toList()
+        if (text.isEmpty() && imagesSnapshot.isEmpty()) return
+        if (retryText == null) {
+            prompt = ""
+            pendingImages.clear()
+        }
         val effectiveText = text.ifEmpty { "Describe and analyze the attached image." }
-        val imagesSnapshot = pendingImages.toList()
-        prompt = ""
-        pendingImages.clear()
-        errorBanner = null
-        sending = true
-        streamingText = ""
+        val projectRoot = activeProject?.let { File(it.rootPath) }
+        val historyLimit = if (chatMode == "Turbo") 6 else 10
+        val desiredOpenCodeJson = org.json.JSONObject()
+            .put("model", settings.activeModelId)
+            .put("permissionMode", chatMode)
+            .put("project", activeProject?.name.orEmpty())
+            .toString(2)
 
-        activeChatJob?.cancel()
-        activeChatJob = scope.launch {
-            container.database.chatDao().upsertMessage(
-                ChatMessageEntity(UUID.randomUUID().toString(), threadId, "user", effectiveText)
-            )
-            val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: com.donzyx.ide.BuildConfig.FREE_RELAY_URL
-            val freeMatch = freeModels.firstOrNull { it.id == settings.activeModelId }
-            val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
+        container.chatTurnController.dispatchPrompt(
+            promptText = effectiveText,
+            projectId = activeProject?.id,
+            modelId = settings.activeModelId,
+            imagesCount = imagesSnapshot.size,
+            prepareAttachments = { imagesSnapshot },
+            syncProvidersAndPermissions = {
+                val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: com.donzyx.ide.BuildConfig.FREE_RELAY_URL
+                val freeMatch = freeModels.firstOrNull { it.id == settings.activeModelId }
+                val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
 
-            val endpoint: String
-            val protocol: String
-            val apiKey: String?
-            when {
-                llamaState.serverRunning && settings.activeModelId.startsWith("qwen2.5-coder") -> {
-                    endpoint = llamaState.endpointUrl
-                    protocol = "OPENAI_COMPAT"
-                    apiKey = null
+                val endpoint: String
+                val protocol: String
+                val apiKey: String?
+                when {
+                    llamaState.serverRunning && settings.activeModelId.startsWith("qwen2.5-coder") -> {
+                        endpoint = llamaState.endpointUrl
+                        protocol = "OPENAI_COMPAT"
+                        apiKey = null
+                    }
+                    customMatch != null -> {
+                        endpoint = customMatch.baseUrl
+                        protocol = customMatch.protocol
+                        apiKey = container.keystore.getApiKey(customMatch.id)
+                    }
+                    relayUrl.isNotBlank() -> {
+                        endpoint = relayUrl
+                        protocol = "OPENAI_COMPAT"
+                        apiKey = container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
+                    }
+                    else -> {
+                        endpoint = freeMatch?.endpoint ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                        protocol = "OPENAI_COMPAT"
+                        apiKey = container.keystore.getApiKey(settings.activeModelId)
+                            ?: container.keystore.getApiKey(freeMatch?.provider?.lowercase().orEmpty())
+                    }
                 }
-                customMatch != null -> {
-                    endpoint = customMatch.baseUrl
-                    protocol = customMatch.protocol
-                    apiKey = container.keystore.getApiKey(customMatch.id)
-                }
-                relayUrl.isNotBlank() -> {
-                    endpoint = relayUrl
-                    protocol = "OPENAI_COMPAT"
-                    apiKey = container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
-                }
-                else -> {
-                    endpoint = freeMatch?.endpoint ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-                    protocol = "OPENAI_COMPAT"
-                    apiKey = container.keystore.getApiKey(settings.activeModelId)
-                        ?: container.keystore.getApiKey(freeMatch?.provider?.lowercase().orEmpty())
-                }
-            }
-
-            val projectRoot = activeProject?.let { File(it.rootPath) }
-            val systemPrompt = withContext(Dispatchers.IO) {
-                AiAgentOrchestrator.buildChatContextPrompt(
+                val systemPrompt = AiAgentOrchestrator.buildChatContextPrompt(
                     projectName = activeProject?.name,
                     stack = activeProject?.stack,
                     projectRoot = projectRoot,
                     entryFile = if (chatMode == "Request Review" || chatMode == "Default") activeProject?.entryFile else null
                 )
-            }
-            val historyLimit = if (chatMode == "Turbo") 6 else 10
-            val history = messages.takeLast(historyLimit).map { it.role to it.content } + ("user" to effectiveText)
-            val res = container.aiRouter.sendChat(
-                config = AiRequestConfig(
-                    endpoint = endpoint,
-                    modelId = settings.activeModelId,
-                    apiKey = apiKey,
-                    protocol = protocol,
-                    systemPrompt = systemPrompt
-                ),
-                history = history,
-                images = imagesSnapshot,
-                onStreamToken = { tok -> streamingText += tok }
-            )
-            sending = false
-            res.onSuccess { reply ->
-                val rawReply = reply.content.ifBlank { streamingText }
+                ResolvedTurnConfig(endpoint, settings.activeModelId, apiKey, protocol, systemPrompt)
+            },
+            historyProvider = { realThreadId ->
+                val stored = container.database.chatDao().getMessagesOnce(realThreadId)
+                stored.takeLast(historyLimit).map { it.role to it.content }
+            },
+            desiredOpenCodeJson = desiredOpenCodeJson,
+            executeStream = { config, history, images, onToken ->
+                container.aiRouter.sendChat(
+                    config = AiRequestConfig(
+                        endpoint = config.endpoint,
+                        modelId = config.modelId,
+                        apiKey = config.apiKey,
+                        protocol = config.protocol,
+                        systemPrompt = config.systemPrompt
+                    ),
+                    history = history,
+                    images = images,
+                    onStreamToken = onToken
+                )
+            },
+            onCompleted = { realThreadId, reply, rawStream ->
+                val rawReply = reply.content.ifBlank { rawStream }
                 val toolNotes = mutableListOf<String>()
                 var pendingDiffCount = 0
                 if (activeProject != null && projectRoot != null) {
@@ -401,7 +435,6 @@ fun AiChatScreen(
                                     val proposed = if (call.tool == "write_file") call.content
                                     else original.replace(call.target, call.replacement)
                                     if (chatMode == "Turbo") {
-                                        // Apply immediately inside PathSandbox while saving APPLIED snapshot for rollback
                                         val writeRes = AiAgentOrchestrator.applyFileWrite(projectRoot, call.path, proposed)
                                         writeRes.onSuccess { count ->
                                             container.database.diffSnapshotDao().upsert(
@@ -463,7 +496,7 @@ fun AiChatScreen(
                 container.database.chatDao().upsertMessage(
                     ChatMessageEntity(
                         id = UUID.randomUUID().toString(),
-                        threadId = threadId,
+                        threadId = realThreadId,
                         role = "assistant",
                         content = finalContent,
                         thinking = reply.thinking
@@ -472,29 +505,34 @@ fun AiChatScreen(
                 if (pendingDiffCount > 0) {
                     onToast("AI proposed $pendingDiffCount file edit(s) for ${activeProject?.name}", false)
                 }
-                streamingText = ""
-            }.onFailure { err ->
-                if (err !is kotlinx.coroutines.CancellationException) {
-                    errorBanner = err.message ?: "Request failed"
-                }
-                streamingText = ""
             }
-        }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "Donzyx AI",
-            subtitle = settings.activeModelName,
+            subtitle = if (turnState.isDraft) "New draft • ${settings.activeModelName}" else settings.activeModelName,
             actions = {
-                TextButton(onClick = { showModelSheet = true }) {
-                    Text("Model", color = c.accent, style = MaterialTheme.typography.labelMedium)
+                IconButton(onClick = { showThreadsDialog = true }) {
+                    Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "Chats", tint = c.textSecondary)
+                }
+                IconButton(onClick = { container.chatTurnController.startFreshChat() }) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = c.accent)
+                }
+                if (!turnState.isDraft && threadId != null) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            container.database.chatDao().setArchived(threadId, true)
+                            container.chatTurnController.startFreshChat()
+                            onToast("Chat archived — view in Profile", false)
+                        }
+                    }) {
+                        Icon(Icons.Rounded.Archive, contentDescription = "Archive Chat", tint = c.textSecondary)
+                    }
                 }
                 IconButton(onClick = { onNavigate(Routes.AI_AGENT) }) {
                     Icon(Icons.Rounded.Code, contentDescription = "Agent Mode", tint = c.info)
-                }
-                IconButton(onClick = { onNavigate(Routes.diffViewer("latest")) }) {
-                    Icon(Icons.Rounded.History, contentDescription = "Diff Review", tint = c.textSecondary)
                 }
             }
         )
@@ -598,9 +636,65 @@ fun AiChatScreen(
             DonzyxErrorBanner(
                 message = "AI Request Failed",
                 detail = it,
-                retryLabel = "Configure API Keys / Relay",
-                onRetry = { onNavigate(Routes.API_KEYS) },
+                retryLabel = if (!turnState.lastFailedPrompt.isNullOrBlank()) "Retry" else "API Keys",
+                onRetry = {
+                    val retry = turnState.lastFailedPrompt
+                    if (!retry.isNullOrBlank()) sendMessage(retry) else onNavigate(Routes.API_KEYS)
+                },
                 modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)
+            )
+        }
+
+        if (showThreadsDialog) {
+            AlertDialog(
+                onDismissRequest = { showThreadsDialog = false },
+                title = { Text("Chats (${activeThreads.size})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (activeThreads.isEmpty()) {
+                            Text("No active chats yet.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        } else {
+                            activeThreads.take(15).forEach { t ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        container.chatTurnController.openThread(t.id)
+                                        showThreadsDialog = false
+                                    }.padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        t.title.ifBlank { "Untitled Chat" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (t.id == threadId) c.accent else c.textPrimary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                container.database.chatDao().setArchived(t.id, true)
+                                                if (t.id == threadId) container.chatTurnController.startFreshChat()
+                                                onToast("Archived chat", false)
+                                            }
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Archive, contentDescription = "Archive", tint = c.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showThreadsDialog = false
+                        onNavigate(Routes.PROFILE)
+                    }) { Text("Archived (Profile)") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showThreadsDialog = false }) { Text("Close") }
+                }
             )
         }
 
@@ -609,7 +703,7 @@ fun AiChatScreen(
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md),
             contentPadding = PaddingValues(vertical = DonzyxSpacing.md)
         ) {
-            if (messages.isEmpty() && !sending) {
+            if (displayMessages.isEmpty() && !sending) {
                 item {
                     DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -631,7 +725,7 @@ fun AiChatScreen(
                 }
             }
 
-            items(messages, key = { it.id }) { msg ->
+            items(displayMessages, key = { it.id }) { msg ->
                 val isUser = msg.role == "user"
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart) {
                     DonzyxCard(
@@ -653,7 +747,7 @@ fun AiChatScreen(
                     DonzyxCard(modifier = Modifier.fillMaxWidth(0.92f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
-                            Text("Streaming tokens...", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                            Text(turnState.phaseLabel.ifBlank { "Streaming tokens..." }, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
                         }
                         if (streamingText.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -886,11 +980,7 @@ fun AiChatScreen(
                             .size(36.dp)
                             .clickable {
                                 when {
-                                    sending -> {
-                                        activeChatJob?.cancel()
-                                        sending = false
-                                        streamingText = ""
-                                    }
+                                    sending -> container.chatTurnController.stopActiveTurn()
                                     hasContent -> sendMessage()
                                     else -> onNavigate(Routes.VOICE_MODE)
                                 }

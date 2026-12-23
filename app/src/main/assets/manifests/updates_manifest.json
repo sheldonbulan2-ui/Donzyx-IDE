@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.4.0-stable",
-  "latestVersionCode": 1123,
+  "latestVersion": "2.5.0-stable",
+  "latestVersionCode": 1124,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.4.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.5.0-debug.apk",
   "changelog": [
-    "Redesigned jet-black Termux terminal viewport with inline live `$` prompt, blinking block cursor, syntax-colored commands, and zero bulky input box",
-    "Added real in-terminal loading spinner (`Compiling C/C++...` / `Running Python...`), exact error highlighting (`Traceback`, `g++ error:`, `undefined reference`, `ld returned`), and accurate exit status messages (`Compilation successful.`, `Program executed successfully.`)",
-    "Added side-docked `Ask AI` / `Ask AI • Fix` button inside both Terminal and Python/C++ Consoles that hands off the exact command, exit code, and last 35 lines of error output straight into AI Chat"
+    "Added self-healing AI ChatTurnController: explicit draft turn identity, self-healing dispatchPrompt(), never-silent launchTurn() with actionable Retry, draft-to-real thread binding preserving streaming/Stop, bounded pre-stream timeouts (attachments, providers/permissions, DNS, session), OpenCode opencode.json hash skip, and instant optimistic user messages",
+    "Added full Profile screen (Home top-right icon, Drawer, and Settings): persisted profile photo picker/crop/remove, editable display name synced to TiDB Cloud, real authenticated Change Password API (/api/auth/change-password), and Archived Chats manager (Open / Unarchive / Delete)",
+    "Added New Chat (+), Chat Thread Switcher, and 1-tap Archive Chat inside AI Chat backed by Room DB migration v1->v2 (existing data preserved)"
   ]
 }

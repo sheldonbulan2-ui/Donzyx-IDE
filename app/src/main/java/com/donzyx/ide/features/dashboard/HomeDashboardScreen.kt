@@ -148,6 +148,7 @@ fun HomeDashboardScreen(
                 }
                 HorizontalDivider(color = c.borderSubtle)
                 val drawerItems = listOf(
+                    Triple("Profile & Archived Chats", Icons.Rounded.Person, Routes.PROFILE),
                     Triple("Projects Workspace", Icons.Rounded.Folder, Routes.PROJECTS),
                     Triple("AI Chat", Icons.Rounded.AutoAwesome, Routes.AI_CHAT),
                     Triple("Autonomous Agent", Icons.Rounded.Code, Routes.AI_AGENT),
@@ -224,7 +225,7 @@ fun HomeDashboardScreen(
                 IconButton(onClick = { onNavigate(Routes.INSTALL_LOGS) }) {
                     Icon(Icons.Rounded.Notifications, contentDescription = "Logs & Alerts", tint = c.textSecondary)
                 }
-                IconButton(onClick = { onNavigate(Routes.ABOUT) }) {
+                IconButton(onClick = { onNavigate(Routes.PROFILE) }) {
                     Icon(Icons.Rounded.Person, contentDescription = "Profile", tint = c.textSecondary)
                 }
             }

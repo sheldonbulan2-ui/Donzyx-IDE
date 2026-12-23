@@ -250,6 +250,54 @@ export default async function handler(req, res) {
       return sendJson(res, 200, { user: userPayload(userRes.rows[0]), quota });
     }
 
+    // 9b. Change Password (requires authenticated session JWT)
+    if (req.method === "POST" && action === "change-password") {
+      const token = extractBearer(req);
+      const claims = verifyJwt(token);
+      if (!claims?.sub) return sendJson(res, 401, { error: "Session expired. Please sign in again." });
+      const body = await readBody(req);
+      const currentPassword = String(body.current_password || "");
+      const newPassword = String(body.new_password || "");
+      if (newPassword.length < 8) {
+        return sendJson(res, 400, { error: "New password must be at least 8 characters." });
+      }
+      const userRes = await pool.query("SELECT * FROM users WHERE id = $1", [claims.sub]);
+      if (userRes.rows.length === 0) return sendJson(res, 404, { error: "User not found." });
+      const user = userRes.rows[0];
+      if (user.password_hash) {
+        if (!currentPassword) {
+          return sendJson(res, 400, { error: "Enter your current password." });
+        }
+        if (!verifyPassword(currentPassword, user.password_hash)) {
+          return sendJson(res, 401, { error: "Current password is incorrect." });
+        }
+      }
+      const pwHash = hashPassword(newPassword);
+      await pool.query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [pwHash, claims.sub]);
+      const fullToken = signJwt({ sub: user.id, email: user.email, name: user.display_name, scope: "user" });
+      return sendJson(res, 200, { ok: true, message: "Password updated successfully.", access_token: fullToken });
+    }
+
+    // 9c. Update Display Name (requires authenticated session JWT)
+    if (req.method === "POST" && action === "profile") {
+      const token = extractBearer(req);
+      const claims = verifyJwt(token);
+      if (!claims?.sub) return sendJson(res, 401, { error: "Session expired. Please sign in again." });
+      const body = await readBody(req);
+      const displayName = String(body.display_name || "").trim();
+      if (!displayName || displayName.length > 60) {
+        return sendJson(res, 400, { error: "Display name must be between 1 and 60 characters." });
+      }
+      const up = await pool.query(
+        "UPDATE users SET display_name = $1, updated_at = NOW() WHERE id = $2 RETURNING *",
+        [displayName, claims.sub]
+      );
+      if (up.rows.length === 0) return sendJson(res, 404, { error: "User not found." });
+      const user = up.rows[0];
+      const fullToken = signJwt({ sub: user.id, email: user.email, name: user.display_name, scope: "user" });
+      return sendJson(res, 200, { ok: true, access_token: fullToken, user: userPayload(user) });
+    }
+
     // 10. Increment daily token usage inside TiDB (called by Cloudflare Free AI Relay)
     if (req.method === "POST" && action === "quota-add") {
       const token = extractBearer(req);

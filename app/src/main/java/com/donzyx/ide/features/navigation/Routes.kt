@@ -52,6 +52,7 @@ object Routes {
     const val SKILLS_PLUGINS = "skills_plugins"
     const val APPEARANCE = "appearance"
     const val DB_GIT = "db_git"
+    const val PROFILE = "profile"
     const val ABOUT = "about"
     const val SETTINGS_HUB = "settings_hub"
 }

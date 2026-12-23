@@ -59,6 +59,7 @@ import com.donzyx.ide.features.projects.ConfigureCppProjectScreen
 import com.donzyx.ide.features.projects.ConfigurePythonProjectScreen
 import com.donzyx.ide.features.projects.ConfigureWebProjectScreen
 import com.donzyx.ide.features.projects.ProjectsHubScreen
+import com.donzyx.ide.features.profile.ProfileScreen
 import com.donzyx.ide.features.runtime.ApkBuilderScreen
 import com.donzyx.ide.features.runtime.LocalWebServerScreen
 import com.donzyx.ide.features.runtime.StackConsoleScreen
@@ -476,6 +477,18 @@ private fun DonzyxAppRoot(startDestination: String) {
             }
             composable(Routes.DB_GIT) {
                 DbAndGitScreen(onBack = { navController.popBackStack() }, onToast = showToast)
+            }
+            composable(Routes.PROFILE) {
+                ProfileScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenChat = {
+                        navController.navigate(Routes.AI_CHAT) { launchSingleTop = true }
+                    },
+                    onSignedOut = {
+                        navController.navigate(Routes.SPLASH) { popUpTo(0) { inclusive = true } }
+                    },
+                    onToast = showToast
+                )
             }
             composable(Routes.ABOUT) {
                 AboutUpdatesScreen(onBack = { navController.popBackStack() }, onToast = showToast)

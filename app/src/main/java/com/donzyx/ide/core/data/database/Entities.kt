@@ -35,6 +35,7 @@ data class ChatThreadEntity(
     val title: String,
     val projectId: String? = null,
     val modelId: String = "",
+    val archived: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 

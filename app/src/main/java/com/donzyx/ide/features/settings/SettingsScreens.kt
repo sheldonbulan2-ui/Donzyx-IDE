@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
@@ -107,6 +108,7 @@ import java.util.UUID
 fun SettingsHubScreen(onNavigate: (String) -> Unit) {
     val c = DonzyxThemeTokens.colors
     val rows = listOf(
+        Triple("Profile & Account", "Photo, name, change password & archived chats", Icons.Rounded.Person to Routes.PROFILE),
         Triple("Appearance & Theme", "Dark, OLED, Light, accents & editor fonts", Icons.Rounded.Palette to Routes.APPEARANCE),
         Triple("API Keys & AI Endpoints", "Gemini, OpenRouter, Groq, Ollama, GitHub PAT", Icons.Rounded.Key to Routes.API_KEYS),
         Triple("MCP Servers", "Local stdio, OpenCode CLI, SSE & HTTP servers", Icons.Rounded.Hub to Routes.MCP_SERVERS),

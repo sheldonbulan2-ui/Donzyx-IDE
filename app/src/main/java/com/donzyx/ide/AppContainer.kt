@@ -11,6 +11,7 @@ import com.donzyx.ide.core.security.DeviceIdService
 import com.donzyx.ide.core.security.KeystoreManager
 import com.donzyx.ide.core.service.ResumableDownloader
 import com.donzyx.ide.engine.ai.AiRouter
+import com.donzyx.ide.engine.ai.ChatTurnController
 import com.donzyx.ide.engine.ai.LocalLlamaEngine
 import com.donzyx.ide.engine.builders.CloudBuildClient
 import com.donzyx.ide.core.data.manifests.DistroEntry
@@ -59,6 +60,11 @@ class AppContainer(val context: Context) {
     val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
     val pendingAiPrompt = MutableStateFlow<String?>(null)
+    val chatTurnController = ChatTurnController(
+        chatDao = database.chatDao(),
+        openCodeConfigDir = prootRuntime.donzyxConfigDir,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    )
 
     // Process-lifetime Linux installation state so navigating to View Logs never resets progress
     private val _installState = MutableStateFlow(
