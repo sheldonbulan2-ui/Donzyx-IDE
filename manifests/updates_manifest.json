@@ -1,12 +1,12 @@
 {
-  "latestVersion": "1.4.7-stable",
-  "latestVersionCode": 1089,
+  "latestVersion": "1.4.8-stable",
+  "latestVersionCode": 1090,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.7-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.8-debug.apk",
   "changelog": [
-    "Fixed View Logs auto-zero bug: moved Linux RootFS install state & job into AppContainer so progress survives navigation",
-    "Upgraded button press physics to crisp spring animations with smooth Crossfade loading states and progress ring easing",
-    "Added strict 6-digit Email OTP availability anytime ('Sign in with Email OTP' via /auth/v1/otp) plus full 3-step Forgot Password flow"
+    "Faster Linux install: Acquire::Languages=none, --no-install-recommends, auto dpkg recovery, and apt-get clean",
+    "Added ≤4 GB RAM Lite Profile (900 MB min storage, lighter core toolchain) for smooth low-end device installs",
+    "Added automatic 1-shot self-healing retry and device-aware 'What to do' error diagnostics (storage, OOM, DNS, locks, Phantom Killer)"
   ]
 }

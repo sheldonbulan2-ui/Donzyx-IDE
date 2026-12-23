@@ -1,5 +1,6 @@
 package com.donzyx.ide.engine.proot
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.StatFs
@@ -93,15 +94,24 @@ class PRootRuntime(
     fun isArm64Device(): Boolean =
         Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
 
+    fun getTotalRamMb(): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 4096L
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return info.totalMem / (1024L * 1024L)
+    }
+
+    fun isLowRamDevice(): Boolean = getTotalRamMb() <= 4200L
+
     fun defaultSteps(): List<BootstrapStep> = listOf(
-        BootstrapStep(1, "Verify device ABI, PRoot native binaries & free storage"),
+        BootstrapStep(1, "Verify device ABI, RAM, PRoot binaries & free storage"),
         BootstrapStep(2, "Download official Linux RootFS archive (resumable + SHA-256)"),
         BootstrapStep(3, "Extract RootFS (POSIX perms, symlinks, ZipSlip guard)"),
         BootstrapStep(4, "Write /etc/resolv.conf, /etc/hosts & workspace dirs"),
         BootstrapStep(5, "Verify PRoot /bin/sh executes uname -m"),
-        BootstrapStep(6, "Update package index & install core compilers/runtimes"),
+        BootstrapStep(6, "Fast package index & core toolchain install"),
         BootstrapStep(7, "Configure OpenCode workspace dirs, PATH & Device ID"),
-        BootstrapStep(8, "Run real verification gate (python3, gcc, node, php, git, loopback)")
+        BootstrapStep(8, "Run real verification gate & loopback check")
     )
 
     fun buildPRootProcess(
@@ -216,21 +226,32 @@ class PRootRuntime(
             if (startFromStep == 0) {
                 runCatching { setupLogFile.writeText("") }
             }
-            logLine("SYS", "Starting REAL PRoot bootstrap for ${distro.name} (API ${Build.VERSION.SDK_INT}, ABI ${Build.SUPPORTED_ABIS.joinToString()})")
+            val totalRamMb = getTotalRamMb()
+            val lowRam = isLowRamDevice()
+            val minStorageMb = if (lowRam) 900L else 1200L
+            val statInitial = StatFs(context.filesDir.absolutePath)
+            var lastFreeMb = statInitial.availableBytes / (1024L * 1024L)
+
+            logLine(
+                "SYS",
+                "Starting REAL PRoot bootstrap for ${distro.name} " +
+                    "(API ${Build.VERSION.SDK_INT}, ABI ${Build.SUPPORTED_ABIS.joinToString()}, " +
+                    "RAM=${totalRamMb}MB, profile=${if (lowRam) "LITE" else "FULL"})"
+            )
 
             // Step 0: Hardware, PRoot binary & free storage gate
             if (startFromStep <= 0) {
                 coroutineContext.ensureActive()
-                emit(0, 0.04f, "Checking PRoot binaries & storage...", "ABI: ${Build.SUPPORTED_ABIS.firstOrNull()}")
+                emit(0, 0.04f, "Checking device & PRoot binaries...", "RAM: ${totalRamMb} MB • Free: $lastFreeMb MB")
                 check(isProotBinaryReady()) {
                     "PRoot native libraries missing from ${nativeLibDir.absolutePath} " +
                         "(proot=${prootBinary.exists()}, talloc=${tallocLib.exists()}, shmem=${shmemLib.exists()}, loader=${prootLoader.exists()})"
                 }
                 val stat = StatFs(context.filesDir.absolutePath)
-                val freeMb = stat.availableBytes / (1024L * 1024L)
-                logLine("SYS", "Free storage: $freeMb MB | PRoot binaries verified in $nativeLibDir")
-                check(freeMb >= 1200L) {
-                    "Insufficient free storage: ${freeMb} MB free (at least 1200 MB required for Linux RootFS + compilers)."
+                lastFreeMb = stat.availableBytes / (1024L * 1024L)
+                logLine("SYS", "Free storage: $lastFreeMb MB (min $minStorageMb MB) | RAM: $totalRamMb MB | PRoot binaries verified in $nativeLibDir")
+                check(lastFreeMb >= minStorageMb) {
+                    "Insufficient free storage: ${lastFreeMb} MB free (at least ${minStorageMb} MB required for ${distro.name})."
                 }
             }
 
@@ -325,48 +346,88 @@ class PRootRuntime(
                 logLine("OK", "PRoot container booted successfully (${unameOut.toString().trim()})")
             }
 
-            // Step 5: Real package manager update + compiler/runtime install
+            // Step 5: Fast real package manager update + adaptive low-RAM/full toolchain install (with self-healing retry)
             if (startFromStep <= 5) {
                 coroutineContext.ensureActive()
+                val profileLabel = if (lowRam) "Fast Lite Profile (≤4 GB RAM)" else "Full Toolchain Profile"
                 val installCmd = if (distro.libc == "musl") {
-                    "apk update && apk add --no-cache bash curl git ca-certificates python3 py3-pip gcc g++ musl-dev cmake make nodejs npm php82 php82-sqlite3 sqlite"
+                    val pkgs = if (lowRam) {
+                        "bash curl git ca-certificates python3 php82 sqlite"
+                    } else {
+                        "bash curl git ca-certificates python3 py3-pip gcc g++ musl-dev make nodejs npm php82 php82-sqlite3 sqlite"
+                    }
+                    "apk update && apk add --no-cache $pkgs"
                 } else {
-                    "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates python3 python3-pip python3-venv gcc g++ libc6-dev cmake make nodejs npm php-cli php-sqlite3 sqlite3"
+                    val aptOpts = "-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 " +
+                        "-o Acquire::Languages=none -o APT::Install-Recommends=false -o APT::Install-Suggests=false " +
+                        "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+                    val pkgs = if (lowRam) {
+                        "curl git ca-certificates python3 python3-venv php-cli sqlite3"
+                    } else {
+                        "curl git ca-certificates python3 python3-pip python3-venv gcc g++ libc6-dev make nodejs npm php-cli php-sqlite3 sqlite3"
+                    }
+                    "export DEBIAN_FRONTEND=noninteractive; " +
+                        "dpkg --configure -a || true; " +
+                        "apt-get $aptOpts update && " +
+                        "apt-get $aptOpts install -y --no-install-recommends $pkgs && " +
+                        "apt-get clean && rm -rf /var/lib/apt/lists/*"
                 }
-                emit(5, 0.65f, "Installing real compilers & runtimes...", "This takes several minutes depending on network speed.")
-                logLine("APT", "Executing: $installCmd")
+                emit(5, 0.65f, "Installing core runtimes ($profileLabel)...", "Skips bloat & translations for faster setup.")
+                logLine("APT", "Profile=$profileLabel | Executing optimized install")
                 var linesSeen = 0
-                val exit = execStreaming(distro.id, installCmd, workingDirInGuest = "/root") { line ->
+                var exit = execStreaming(distro.id, installCmd, workingDirInGuest = "/root") { line ->
                     linesSeen++
                     logLine("APT", line)
-                    val p = (0.65f + (linesSeen.coerceAtMost(600) / 600f) * 0.27f)
+                    val p = (0.65f + (linesSeen.coerceAtMost(450) / 450f) * 0.27f)
                     emit(5, p, "Installing packages ($linesSeen lines)...", line.take(68))
                 }
-                check(exit == 0) {
-                    "Package installation failed (exit=$exit). Check Installation Logs for exact apt/apk output."
+                if (exit != 0) {
+                    // Automatic 1-shot self-healing retry (fixes transient network drops & dpkg locks)
+                    coroutineContext.ensureActive()
+                    logLine("APT", "First attempt exited with $exit — running self-healing recovery & retry...")
+                    emit(5, 0.72f, "Recovering & retrying package install...", "Auto-fixing locks and interrupted packages")
+                    val repairCmd = if (distro.libc == "musl") {
+                        "apk fix || true; $installCmd"
+                    } else {
+                        "rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock || true; " +
+                            "dpkg --configure -a || true; $installCmd"
+                    }
+                    exit = execStreaming(distro.id, repairCmd, workingDirInGuest = "/root") { line ->
+                        linesSeen++
+                        logLine("APT", line)
+                        val p = (0.72f + (linesSeen.coerceAtMost(500) / 500f) * 0.20f)
+                        emit(5, p, "Retrying install ($linesSeen lines)...", line.take(68))
+                    }
                 }
-                logLine("OK", "Core package installation succeeded")
+                check(exit == 0) {
+                    "Package installation failed (exit=$exit). Check View Logs for exact apt/apk output."
+                }
+                logLine("OK", "Core package installation succeeded ($profileLabel)")
             }
 
             // Step 6: Workspace folders & device binding
             if (startFromStep <= 6) {
                 coroutineContext.ensureActive()
                 emit(6, 0.93f, "Configuring workspace directories...", deviceId)
-                File(donzyxConfigDir, "device_binding.txt").writeText("device_id=$deviceId\ndistro=${distro.id}\n")
+                File(donzyxConfigDir, "device_binding.txt").writeText("device_id=$deviceId\ndistro=${distro.id}\nprofile=${if (lowRam) "lite" else "full"}\n")
                 execStreaming(distro.id, "mkdir -p /root/.donzyx/mcp /root/.donzyx/skills /root/.donzyx/plugins /root/local_ai_models /root/build_outputs /workspace/projects", "/") {
                     logLine("CFG", it)
                 }
             }
 
-            // Step 7: Real verification gate
+            // Step 7: Real verification gate (adaptive for Lite vs Full profile)
             coroutineContext.ensureActive()
-            emit(7, 0.96f, "Running real toolchain verification gate...", "python3, gcc, node, php, git, loopback")
-            val verifyCmd = "set -e; uname -m; python3 --version; gcc --version | head -n 1; node -v; (php -v || php82 -v) | head -n 1; git --version"
+            emit(7, 0.96f, "Running real toolchain verification gate...", "python3, php, git, loopback")
+            val verifyCmd = if (lowRam) {
+                "set -e; uname -m; python3 --version; (php -v || php82 -v) | head -n 1; git --version"
+            } else {
+                "set -e; uname -m; python3 --version; gcc --version | head -n 1; node -v; (php -v || php82 -v) | head -n 1; git --version"
+            }
             val exit = execStreaming(distro.id, verifyCmd, "/") { line ->
                 logLine("OK", line)
             }
             check(exit == 0) {
-                "Verification gate failed (exit=$exit). One or more toolchains did not execute inside PRoot."
+                "Verification gate failed (exit=$exit). One or more core toolchains did not execute inside PRoot."
             }
 
             // Loopback bind check
@@ -374,25 +435,57 @@ class PRootRuntime(
                 ss.reuseAddress = true
                 ss.bind(InetSocketAddress("127.0.0.1", 0))
             }
-            File(rootDir, ".donzyx_verified").writeText("verified=true\ndevice_id=$deviceId\ndistro=${distro.id}\n")
+            File(rootDir, ".donzyx_verified").writeText("verified=true\ndevice_id=$deviceId\ndistro=${distro.id}\nprofile=${if (lowRam) "lite" else "full"}\n")
             logLine("OK", "All verification checks passed for ${distro.name}")
-            emit(7, 1.0f, "Environment Verified & Ready", "All toolchains passed inside PRoot (${distro.name})", done = true)
+            emit(
+                7,
+                1.0f,
+                "Environment Verified & Ready",
+                if (lowRam) "Lite toolchain ready for low-RAM device (${distro.name})" else "All toolchains passed inside PRoot (${distro.name})",
+                done = true
+            )
         }
 
         DonzyxForegroundService.stop(context)
         result.onFailure { err ->
-            val msg = err.message ?: "Unknown bootstrap failure"
-            logLine("ERR", "Bootstrap failed at step ${currentStep + 1}: $msg")
+            val rawMsg = err.message ?: "Unknown bootstrap failure"
+            val statNow = runCatching { StatFs(context.filesDir.absolutePath).availableBytes / (1024L * 1024L) }.getOrDefault(0L)
+            val ramNow = runCatching { getTotalRamMb() }.getOrDefault(0L)
+            val diagnosed = diagnoseError(currentStep, rawMsg, statNow, ramNow)
+            logLine("ERR", "Bootstrap failed at step ${currentStep + 1}: $rawMsg")
             emit(
                 idx = currentStep,
                 progress = steps.count { it.completed }.toFloat() / steps.size,
                 headline = "Installation Failed",
                 sub = "Step ${currentStep + 1}: ${steps[currentStep].title}",
                 failed = true,
-                error = msg
+                error = diagnosed
             )
         }
         result
+    }
+
+    private fun diagnoseError(stepIndex: Int, raw: String, freeMb: Long, totalRamMb: Long): String {
+        val lower = raw.lowercase()
+        val advice = when {
+            lower.contains("enospc") || lower.contains("no space left") || lower.contains("insufficient free storage") ->
+                "What to do: Free up storage (currently ${freeMb} MB free), clear cache or unused apps, then tap Retry Step."
+            lower.contains("killed") || lower.contains("137") || lower.contains("out of memory") || lower.contains("cannot allocate") ->
+                "What to do: Low memory detected (${totalRamMb} MB RAM). Close background apps, disable battery saver, and tap Retry Step."
+            lower.contains("resolving") || lower.contains("timeout") || lower.contains("unable to locate") || lower.contains("network") || lower.contains("failed to fetch") || lower.contains("unknown host") ->
+                "What to do: Check Wi-Fi/mobile data, turn off VPN or Private DNS temporarily, wait a few seconds, then tap Retry Step."
+            lower.contains("sha-256") || lower.contains("not a valid gzip") || lower.contains("corrupt") || lower.contains("unexpected end") ->
+                "What to do: Archive download was incomplete/corrupted. Tap Retry Step to resume cleanly or restart from Step 2."
+            lower.contains("dpkg") || lower.contains("lock") ->
+                "What to do: Package manager was interrupted. Tap Retry Step — Donzyx IDE will auto-repair locks and continue."
+            lower.contains("permission denied") || lower.contains("seccomp") || lower.contains("sigsys") || lower.contains("exit=255") ->
+                "What to do: Android restricted PRoot execution. Set Battery usage to Unrestricted for Donzyx IDE in Settings and retry (Android 12–15 may need Phantom Process Killer disabled via ADB)."
+            stepIndex == 0 && lower.contains("native libraries missing") ->
+                "What to do: Reinstall the latest Donzyx IDE APK from the web panel so native PRoot libraries are extracted cleanly."
+            else ->
+                "What to do: Tap View Logs to inspect the exact output, verify internet & storage (${freeMb} MB free), then tap Retry Step."
+        }
+        return "$raw\n\n$advice"
     }
 
     suspend fun execStreaming(
