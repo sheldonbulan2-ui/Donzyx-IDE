@@ -27,7 +27,7 @@
           <circle cx="54" cy="54" r="4.5" fill="#38BDF8"/>
         </svg>
         <span class="brand-text">Donzyx IDE</span>
-        <span class="pill pill-accent">v2.2.0</span>
+        <span class="pill pill-accent">v2.2.1</span>
       </a>
       <nav class="nav">
         <a href="#download">Scan &amp; APK</a>
@@ -57,8 +57,8 @@
             real local HTTP preview, multi-tab shell, unified diff review, and Keystore-encrypted AI workflows.
           </p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.0-debug.apk" download>
-              Download APK (22.30 MB)
+            <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.1-debug.apk" download>
+              Download APK (22.42 MB)
             </a>
             <a class="btn btn-secondary" href="#download">Scan QR Code</a>
             <a class="btn btn-secondary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE" target="_blank" rel="noopener">
@@ -114,30 +114,30 @@
       <div class="container">
         <div class="card qr-section">
           <div class="qr-card">
-            <img src="assets/donzyx-apk-qr.svg" alt="QR code to download Donzyx IDE v2.2.0 APK" width="216" height="216" />
+            <img src="assets/donzyx-apk-qr.svg" alt="QR code to download Donzyx IDE v2.2.1 APK" width="216" height="216" />
             <span class="qr-caption">Point your Android camera here</span>
           </div>
           <div class="qr-info">
             <span class="pill pill-ok">DIRECT APK DOWNLOAD • VERIFIED BUILD</span>
             <h2>Scan to Install Donzyx IDE</h2>
             <p class="section-sub">
-              Scanning the QR code downloads <code>Donzyx-IDE-v2.2.0-debug.apk</code> (branch <code>fix/real-runtime-and-auth</code>, new AI message box + @ mentions + / actions + Turbo/Fast/Agent modes, Camera/Photos crash &amp; OOM fix, 30s AI edge cache) straight from GitHub CDN to your Android 8.0+ (API 26–35) device.
+              Scanning the QR code downloads <code>Donzyx-IDE-v2.2.1-debug.apk</code> (branch <code>fix/real-runtime-and-auth</code>, Local Permissions dropdown with Request Review/Default/Auto/Turbo, hardened Auto shell guard, redesigned AI message box, Camera/Photos crash &amp; OOM fix) straight from GitHub CDN to your Android 8.0+ (API 26–35) device.
             </p>
             <dl class="kv-list">
               <div><dt>Package ID</dt><dd><code>com.donzyx.ide</code></dd></div>
-              <div><dt>Version / Build</dt><dd><code>2.2.0-stable (1120)</code></dd></div>
-              <div><dt>File Size</dt><dd>22.30 MB (23,380,663 bytes)</dd></div>
+              <div><dt>Version / Build</dt><dd><code>2.2.1-stable (1121)</code></dd></div>
+              <div><dt>File Size</dt><dd>22.42 MB (23,510,035 bytes)</dd></div>
               <div><dt>Target ABI</dt><dd>Android 8–15 • arm64-v8a &amp; armeabi-v7a PRoot</dd></div>
             </dl>
             <div class="checksum-box">
               <div>
                 <span class="meta-label">SHA-256 Checksum</span>
-                <code id="apk-sha256">67addb2d77049eef2d0e3748f47712d20eda9dd3dca3074fb080a1abebf18278</code>
+                <code id="apk-sha256">456586b9103b7faf9d7e723bd1857d8a4f8a8796aaa4dfcc73c3b3c2df34a91d</code>
               </div>
               <button type="button" class="btn-ghost" data-copy="#apk-sha256">Copy</button>
             </div>
             <div class="cta-row tight">
-              <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.0-debug.apk" download>
+              <a class="btn btn-primary" href="https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.1-debug.apk" download>
                 Direct Download APK
               </a>
               <a class="btn btn-secondary" href="releases/SHA256SUMS.txt" download>SHA256SUMS.txt</a>
@@ -246,17 +246,17 @@ adb shell settings put global settings_enable_monitor_phantom_procs false</pre>
           <h2>Access &amp; Credentials</h2>
           <p class="section-sub">Donzyx IDE ships with <strong>no hardcoded admin password</strong> and no hidden backend accounts.</p>
           <ul class="bullet-list">
-            <li><strong>App Login:</strong> Real network auth required (no offline bypass). Configure Supabase / Firebase / REST Auth URL inside the Auth screen Server Config dialog.</li>
+            <li><strong>App Login:</strong> Real TiDB Cloud Postgres authentication via <code>/api/auth/*</code> with 6-digit Gmail OTP verification, Forgot Password reset, and Google OAuth sign-in (no offline bypass).</li>
             <li><strong>Biometrics:</strong> Hidden until an account is registered, hardware supports it, and the user opts in.</li>
-            <li><strong>Unique Device ID:</strong> Auto-generated per install as <code>DNZ-XXXX-XXXX</code> (stored encrypted).</li>
-            <li><strong>AI Keys &amp; GitHub PAT:</strong> Enter your own free-tier keys (Gemini, OpenRouter, Groq, Cerebras, or LAN Ollama) inside <code>Settings &gt; API Keys</code>.</li>
+            <li><strong>Local Permissions:</strong> Per-composer execution mode (<code>Request Review</code>, <code>Default</code>, <code>Auto</code>, <code>Turbo</code>) persisted on-device with PathSandbox containment and rollback snapshots.</li>
+            <li><strong>AI Keys &amp; Relay:</strong> Built-in Free AI relay (100k tokens/day per account via Cloudflare Workers) plus BYOK keys in <code>Settings &gt; API Keys</code>.</li>
           </ul>
         </div>
         <div class="card">
           <h2>Honest Build Limitations</h2>
           <ul class="bullet-list">
             <li><strong>PRoot Binaries Bundled:</strong> Real <code>libproot.so</code>, <code>libtalloc.so</code>, <code>libandroid-shmem.so</code> &amp; loaders are packaged for <code>arm64-v8a</code> and <code>armeabi-v7a</code>. Official RootFS tarballs download on demand.</li>
-            <li><strong>Auth Backend &amp; Relay:</strong> Supply your Supabase/Firebase/REST auth URL in-app and optionally deploy <code>server/donzyx-free-relay/</code> to Cloudflare Workers for Free AI pool access.</li>
+            <li><strong>Google OAuth Callback:</strong> Ensure <code>https://donzyx-ide-panel.vercel.app/api/auth/google/callback</code> is registered in Google Cloud Console Authorized Redirect URIs.</li>
             <li><strong>Local <code>.gguf</code> inference:</strong> Real Hugging Face download manager is active; running inference offline requires bundling native <code>llama-server</code> binary (or connecting LAN Ollama).</li>
           </ul>
         </div>
@@ -266,7 +266,7 @@ adb shell settings put global settings_enable_monitor_phantom_procs false</pre>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Donzyx IDE • OpenCode Powered • v2.2.0-stable (Build 1120) • branch: fix/real-runtime-and-auth</span>
+      <span>Donzyx IDE • OpenCode Powered • v2.2.1-stable (Build 1121) • branch: fix/real-runtime-and-auth</span>
       <span><a href="/privacy">Privacy Policy</a> • <a href="/terms">Terms of Service</a> • <a href="https://github.com/sheldonbulan2-ui/Donzyx-IDE" target="_blank" rel="noopener">GitHub</a></span>
     </div>
   </footer>

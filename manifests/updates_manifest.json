@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.2.0-stable",
-  "latestVersionCode": 1120,
+  "latestVersion": "2.2.1-stable",
+  "latestVersionCode": 1121,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.1-debug.apk",
   "changelog": [
-    "Redesigned AI message box with rounded pill composer, @ project file mentions, / quick actions, inline Model Picker, Turbo/Fast/Agent mode selector, Mic, and Stop/Send/Voice morphing CTA",
-    "Fixed Camera & Upload Photos crashes: runtime CAMERA permission check, Android Photo Picker (PickVisualMedia) with fallback, and OOM-proof 2-pass bitmap downsampling for ≤4 GB RAM phones",
-    "Faster AI replies: default Gemini 3.5 Flash Lite everywhere, 30s edge auth cache in Cloudflare Worker, and Turbo lean-context mode"
+    "Added persisted Local Permissions dropdown in AI composer (Request Review, Default, Auto, Turbo with From settings pill & checkmark) enforcing real approval/execution rules inside PathSandbox",
+    "Hardened Auto mode shell guard against command chaining operators (;, &&, ||, |, backticks, subshells, redirection)",
+    "Includes all v2.2.0 upgrades: rounded AI message box with @ mentions & / actions, Camera/Photos crash & OOM fix, and Gemini 3.5 Flash Lite edge relay"
   ]
 }

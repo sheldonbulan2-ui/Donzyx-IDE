@@ -57,13 +57,17 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -166,7 +170,13 @@ fun AiChatScreen(
     var errorBanner by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var chatMode by remember { mutableStateOf("Turbo") } // "Turbo" | "Fast" | "Agent"
+    var chatMode by remember {
+        mutableStateOf(
+            container.keystore.getString("donzyx_local_perm_mode")
+                ?.takeIf { it in setOf("Request Review", "Default", "Auto", "Turbo") }
+                ?: "Turbo"
+        )
+    }
     var showModeMenu by remember { mutableStateOf(false) }
     var activeChatJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pendingImages = remember { mutableStateListOf<ImageAttachment>() }
@@ -322,23 +332,15 @@ fun AiChatScreen(
             }
 
             val projectRoot = activeProject?.let { File(it.rootPath) }
-            val systemPrompt = when (chatMode) {
-                "Turbo" -> "You are Donzyx AI inside a mobile IDE. Give fast, accurate, concise answers. Active project: ${activeProject?.name ?: "none"} (${activeProject?.stack ?: "general"})."
-                "Fast" -> "You are Donzyx AI connected to project \"${activeProject?.name ?: "none"}\" (${activeProject?.stack ?: "general"}). Files: ${projectFiles.take(15).joinToString(", ")}. Be concise and practical."
-                else -> withContext(Dispatchers.IO) {
-                    AiAgentOrchestrator.buildChatContextPrompt(
-                        projectName = activeProject?.name,
-                        stack = activeProject?.stack,
-                        projectRoot = projectRoot,
-                        entryFile = activeProject?.entryFile
-                    )
-                }
+            val systemPrompt = withContext(Dispatchers.IO) {
+                AiAgentOrchestrator.buildChatContextPrompt(
+                    projectName = activeProject?.name,
+                    stack = activeProject?.stack,
+                    projectRoot = projectRoot,
+                    entryFile = if (chatMode == "Request Review" || chatMode == "Default") activeProject?.entryFile else null
+                )
             }
-            val historyLimit = when (chatMode) {
-                "Turbo" -> 4
-                "Fast" -> 6
-                else -> 10
-            }
+            val historyLimit = if (chatMode == "Turbo") 6 else 10
             val history = messages.takeLast(historyLimit).map { it.role to it.content } + ("user" to effectiveText)
             val res = container.aiRouter.sendChat(
                 config = AiRequestConfig(
@@ -357,16 +359,31 @@ fun AiChatScreen(
                 val rawReply = reply.content.ifBlank { streamingText }
                 val toolNotes = mutableListOf<String>()
                 var pendingDiffCount = 0
-                if (activeProject != null && projectRoot != null && chatMode == "Agent") {
+                if (activeProject != null && projectRoot != null) {
                     val calls = AiAgentOrchestrator.parseToolCalls(rawReply)
                     calls.forEach { call ->
+                        val isSafeCmd = call.command.trim().let { cmd ->
+                            val hasChaining = cmd.contains(";") || cmd.contains("&&") || cmd.contains("||") ||
+                                cmd.contains("|") || cmd.contains("`") || cmd.contains("$(") || cmd.contains(">") || cmd.contains("\n")
+                            !hasChaining && (
+                                cmd == "ls" || cmd.startsWith("ls ") ||
+                                cmd == "pwd" ||
+                                cmd.startsWith("cat ") ||
+                                cmd == "git status" || cmd.startsWith("git status ") ||
+                                cmd == "python3 --version"
+                            )
+                        }
                         when (call.tool) {
                             "list_directory", "read_file" -> {
-                                val out = AiAgentOrchestrator.executeReadOnlyTool(projectRoot, call)
-                                out.onSuccess { body ->
-                                    toolNotes.add("[${call.tool} ${call.path.ifBlank { "." }}]\n${body.take(1500)}")
-                                }.onFailure { err ->
-                                    toolNotes.add("[${call.tool} ERROR]: ${err.message}")
+                                if (chatMode == "Request Review") {
+                                    toolNotes.add("[${call.tool} awaiting review]: ${call.path.ifBlank { "." }}")
+                                } else {
+                                    val out = AiAgentOrchestrator.executeReadOnlyTool(projectRoot, call)
+                                    out.onSuccess { body ->
+                                        toolNotes.add("[${call.tool} ${call.path.ifBlank { "." }}]\n${body.take(1500)}")
+                                    }.onFailure { err ->
+                                        toolNotes.add("[${call.tool} ERROR]: ${err.message}")
+                                    }
                                 }
                             }
                             "write_file", "replace_in_file" -> {
@@ -375,24 +392,51 @@ fun AiChatScreen(
                                     val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
                                     val proposed = if (call.tool == "write_file") call.content
                                     else original.replace(call.target, call.replacement)
-                                    container.database.diffSnapshotDao().upsert(
-                                        DiffSnapshotEntity(
-                                            id = UUID.randomUUID().toString(),
-                                            projectId = activeProject.id,
-                                            filePath = call.path,
-                                            originalContent = original,
-                                            proposedContent = proposed,
-                                            status = "PENDING",
-                                            summary = call.summary
+                                    if (chatMode == "Turbo") {
+                                        // Apply immediately inside PathSandbox while saving APPLIED snapshot for rollback
+                                        val writeRes = AiAgentOrchestrator.applyFileWrite(projectRoot, call.path, proposed)
+                                        writeRes.onSuccess { count ->
+                                            container.database.diffSnapshotDao().upsert(
+                                                DiffSnapshotEntity(
+                                                    id = UUID.randomUUID().toString(),
+                                                    projectId = activeProject.id,
+                                                    filePath = call.path,
+                                                    originalContent = original,
+                                                    proposedContent = proposed,
+                                                    status = "APPLIED",
+                                                    summary = call.summary
+                                                )
+                                            )
+                                            container.database.projectDao().upsert(activeProject.copy(fileCount = count, lastOpenedMs = System.currentTimeMillis()))
+                                            toolNotes.add("[Turbo applied] ${call.path}")
+                                        }.onFailure { err ->
+                                            toolNotes.add("[write ERROR] ${err.message}")
+                                        }
+                                    } else {
+                                        container.database.diffSnapshotDao().upsert(
+                                            DiffSnapshotEntity(
+                                                id = UUID.randomUUID().toString(),
+                                                projectId = activeProject.id,
+                                                filePath = call.path,
+                                                originalContent = original,
+                                                proposedContent = proposed,
+                                                status = "PENDING",
+                                                summary = call.summary
+                                            )
                                         )
-                                    )
-                                    pendingDiffCount++
+                                        pendingDiffCount++
+                                    }
                                 }
                             }
                             "execute_shell" -> {
                                 if (call.command.isNotBlank()) {
-                                    val exit = container.terminalManager.executeCommand("bash", call.command, projectRoot)
-                                    toolNotes.add("[shell `${call.command}`] exit=$exit (see Terminal tab for full output)")
+                                    val allowAutoRun = chatMode == "Turbo" || (chatMode == "Auto" && isSafeCmd)
+                                    if (allowAutoRun) {
+                                        val exit = container.terminalManager.executeCommand("bash", call.command, projectRoot)
+                                        toolNotes.add("[shell `${call.command}`] exit=$exit (see Terminal tab)")
+                                    } else {
+                                        toolNotes.add("[shell awaiting approval (${chatMode})]: `${call.command}`")
+                                    }
                                 }
                             }
                         }
@@ -730,8 +774,15 @@ fun AiChatScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    // Right: Mode selector (Turbo / Fast / Agent), Mic, Primary Circle Button
+                    // Right: Local Permissions dropdown (Request Review / Default / Auto / Turbo)
                     Box {
+                        val chipIcon = when (chatMode) {
+                            "Request Review" -> Icons.Rounded.Visibility
+                            "Default" -> Icons.Rounded.Lock
+                            "Auto" -> Icons.Rounded.Shield
+                            else -> Icons.Rounded.Security
+                        }
+                        val chipLabel = if (chatMode == "Request Review") "Review" else chatMode
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -740,28 +791,70 @@ fun AiChatScreen(
                                 .clickable { showModeMenu = true }
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         ) {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(14.dp))
-                            Text(chatMode, style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Select Mode", tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                            Icon(chipIcon, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                            Text(chipLabel, style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Local Permissions", tint = c.textSecondary, modifier = Modifier.size(14.dp))
                         }
                         DropdownMenu(
                             expanded = showModeMenu,
                             onDismissRequest = { showModeMenu = false },
-                            containerColor = c.surfaceElevated
+                            containerColor = if (c.isDark) Color(0xFF16181F) else c.surface,
+                            modifier = Modifier.width(300.dp)
                         ) {
-                            listOf(
-                                "Turbo" to "Fastest direct answers (~1s)",
-                                "Fast" to "Project file names + concise replies",
-                                "Agent" to "Full folder context + tool edits"
-                            ).forEach { (m, desc) ->
+                            Text(
+                                "Local Permissions",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.textMuted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            val modes = listOf(
+                                Triple("Request Review", "Every command requires approval.", Icons.Rounded.Visibility),
+                                Triple("Default", "Ask before sensitive operations.", Icons.Rounded.Lock),
+                                Triple("Auto", "Automatically decide if commands run.", Icons.Rounded.Shield),
+                                Triple("Turbo", "Run all commands without restrictions.", Icons.Rounded.Security)
+                            )
+                            modes.forEach { (mode, desc, icon) ->
+                                val selected = chatMode == mode
                                 DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(m, style = MaterialTheme.typography.labelLarge, color = if (chatMode == m) c.accent else c.textPrimary)
-                                            Text(desc, style = MaterialTheme.typography.labelSmall, color = c.textMuted)
-                                        }
+                                    onClick = {
+                                        chatMode = mode
+                                        container.keystore.putString("donzyx_local_perm_mode", mode)
+                                        showModeMenu = false
                                     },
-                                    onClick = { chatMode = m; showModeMenu = false }
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                        ) {
+                                            Icon(icon, contentDescription = null, tint = if (selected) c.textPrimary else c.textSecondary, modifier = Modifier.size(18.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(mode, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                                                    if (mode == "Turbo") {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = if (c.isDark) Color(0xFF232630) else c.surfaceElevated,
+                                                            border = BorderStroke(1.dp, c.borderSubtle)
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Text("From settings", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                                                                Icon(Icons.Rounded.Info, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(11.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                Text(desc, style = MaterialTheme.typography.bodySmall, color = c.textMuted)
+                                            }
+                                            if (selected) {
+                                                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.textPrimary, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
