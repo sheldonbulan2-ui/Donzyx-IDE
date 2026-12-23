@@ -116,43 +116,9 @@ fun InstallEnvironmentScreen(
     val scope = rememberCoroutineScope()
     val logs by DonzyxLogger.entries.collectAsState()
 
-    var update by remember {
-        mutableStateOf(
-            BootstrapUpdate(
-                stepIndex = 0,
-                overallProgress = 0f,
-                headline = "Ready to download & install real Linux RootFS",
-                subText = "Requires active internet and 1.2 GB+ free space.",
-                steps = container.prootRuntime.defaultSteps()
-            )
-        )
-    }
-    var started by remember { mutableStateOf(false) }
-    var runningJob by remember { mutableStateOf<Job?>(null) }
-
-    fun runInstall(startFromStep: Int) {
-        runningJob?.cancel()
-        started = true
-        runningJob = scope.launch {
-            val settings = container.settingsStore.settings.first()
-            val distros = container.manifestRepo.loadDistros().distros
-            val distro = distros.firstOrNull { it.id == settings.activeDistroId }
-                ?: distros.firstOrNull()
-                ?: DistroEntry(id = "ubuntu-24.04", name = "Ubuntu 24.04.5 LTS")
-            val result = container.prootRuntime.installDistro(
-                distro = distro,
-                deviceId = container.deviceId,
-                startFromStep = startFromStep,
-                onUpdate = { update = it }
-            )
-            if (result.isSuccess) {
-                container.terminalManager.activeDistroId = distro.id
-                container.settingsStore.setEnvironmentInstalled(true)
-            } else {
-                container.settingsStore.setEnvironmentInstalled(false)
-            }
-        }
-    }
+    val update by container.installState.collectAsState()
+    val started by container.installStarted.collectAsState()
+    val isInstalling by container.isInstalling.collectAsState()
 
     LaunchedEffect(Unit) {
         container.settingsStore.setOnboardingStep(OnboardingStep.INSTALL)
@@ -163,10 +129,10 @@ fun InstallEnvironmentScreen(
             title = when {
                 update.completed -> "Environment Verified"
                 update.failed -> "Installation Failed"
-                started -> "Installing Linux RootFS..."
+                isInstalling || started -> "Installing Linux RootFS..."
                 else -> "Linux Environment Setup"
             },
-            onBack = if (runningJob?.isActive == true) null else onBack,
+            onBack = if (isInstalling) null else onBack,
             actions = {
                 IconButton(onClick = onViewLogs, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.Terminal, contentDescription = "View Logs", tint = c.textPrimary)
@@ -202,7 +168,7 @@ fun InstallEnvironmentScreen(
                     message = "Step ${(update.failedStepIndex ?: 0) + 1} Failed",
                     detail = update.error,
                     retryLabel = "Retry Failed Step",
-                    onRetry = { runInstall(update.failedStepIndex ?: 0) }
+                    onRetry = { container.startInstall(update.failedStepIndex ?: 0) }
                 )
             }
 
@@ -275,15 +241,15 @@ fun InstallEnvironmentScreen(
                             onComplete()
                         }, modifier = Modifier.weight(1f))
                     }
-                    runningJob?.isActive == true -> {
-                        DonzyxButton("Cancel", variant = ButtonVariant.Destructive, onClick = { runningJob?.cancel() }, modifier = Modifier.weight(1f))
+                    isInstalling -> {
+                        DonzyxButton("Cancel", variant = ButtonVariant.Destructive, onClick = { container.cancelInstall() }, modifier = Modifier.weight(1f))
                         DonzyxButton("View Logs", variant = ButtonVariant.Secondary, onClick = onViewLogs, modifier = Modifier.weight(1f))
                     }
                     else -> {
                         DonzyxButton("View Logs", variant = ButtonVariant.Secondary, onClick = onViewLogs, modifier = Modifier.weight(1f))
                         DonzyxButton(
-                            text = if (update.failed) "Retry Step" else "Start Real Install",
-                            onClick = { runInstall(update.failedStepIndex ?: 0) },
+                            text = if (update.failed || started) "Retry Step" else "Start Real Install",
+                            onClick = { container.startInstall(update.failedStepIndex ?: update.stepIndex) },
                             modifier = Modifier.weight(1f)
                         )
                     }

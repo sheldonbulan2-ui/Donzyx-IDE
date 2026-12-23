@@ -1,12 +1,12 @@
 {
-  "latestVersion": "1.4.6-stable",
-  "latestVersionCode": 1088,
+  "latestVersion": "1.4.7-stable",
+  "latestVersionCode": 1089,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.6-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.7-debug.apk",
   "changelog": [
-    "Expanded Email OTP input and verification to accept 6–8 digit codes (fixing Supabase 8-digit OTP rejection)",
-    "Fixed repeat OTP signup: detects empty identities[] from Supabase and automatically calls /auth/v1/resend",
-    "Added 60-second Resend Code cooldown timer and preserved real HTTP 429 rate-limit messages"
+    "Fixed View Logs auto-zero bug: moved Linux RootFS install state & job into AppContainer so progress survives navigation",
+    "Upgraded button press physics to crisp spring animations with smooth Crossfade loading states and progress ring easing",
+    "Added strict 6-digit Email OTP availability anytime ('Sign in with Email OTP' via /auth/v1/otp) plus full 3-step Forgot Password flow"
   ]
 }

@@ -195,11 +195,13 @@ class AuthService(
     }
 
     /**
-     * Verifies a 6-to-8-digit Supabase signup OTP code via `POST /auth/v1/verify`.
+     * Verifies a 6-digit Supabase OTP code via `POST /auth/v1/verify`.
+     * Supports type = "signup", "email" (passwordless OTP login), or "recovery" (password reset).
      */
-    suspend fun verifySignupOtp(
+    suspend fun verifyEmailOtp(
         email: String,
         otpCode: String,
+        type: String = "signup",
         displayName: String = ""
     ): AuthResult = withContext(Dispatchers.IO) {
         if (!isNetworkAvailable()) {
@@ -207,13 +209,13 @@ class AuthService(
         }
         val cleanEmail = email.trim()
         val cleanCode = otpCode.filter(Char::isDigit).trim()
-        if (cleanCode.length !in 6..10) {
-            return@withContext AuthResult.Failure("Enter the 6–8 digit verification code sent to your email.")
+        if (cleanCode.length != 6) {
+            return@withContext AuthResult.Failure("Enter the 6-digit verification code sent to your email.")
         }
         val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
         val apiKey = currentApiKey()
         val body = JSONObject()
-            .put("type", "signup")
+            .put("type", type)
             .put("email", cleanEmail)
             .put("token", cleanCode)
         val reqBuilder = Request.Builder()
@@ -231,20 +233,127 @@ class AuthService(
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val friendly = parseServerError(response.code, raw)
-                    DonzyxLogger.warn("AUTH", "OTP verify failed HTTP ${response.code}: $friendly")
+                    DonzyxLogger.warn("AUTH", "OTP verify ($type) failed HTTP ${response.code}: $friendly")
                     return@withContext AuthResult.Failure(friendly, httpCode = response.code)
                 }
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
                     ?: return@withContext AuthResult.Failure("Invalid JSON returned by server.", httpCode = response.code)
                 val session = parseSession(AuthBackendMode.SUPABASE, obj, cleanEmail, displayName)
                     ?: return@withContext AuthResult.Failure("Verification succeeded but no session token was returned.", httpCode = response.code)
-                persistSession(session)
-                DonzyxLogger.info("AUTH", "Email OTP verified for ${session.email}")
+                if (type != "recovery") {
+                    persistSession(session)
+                }
+                DonzyxLogger.info("AUTH", "Email OTP ($type) verified for ${session.email}")
                 AuthResult.Success(session)
             }
         } catch (e: Exception) {
-            DonzyxLogger.error("AUTH", "OTP verify error", e)
+            DonzyxLogger.error("AUTH", "OTP verify ($type) error", e)
             AuthResult.Failure(e.message ?: "Unable to verify code.")
+        }
+    }
+
+    suspend fun verifySignupOtp(
+        email: String,
+        otpCode: String,
+        displayName: String = ""
+    ): AuthResult = verifyEmailOtp(email, otpCode, type = "signup", displayName = displayName)
+
+    /**
+     * Sends a 6-digit email OTP anytime (works for both new AND existing verified accounts).
+     * Uses Supabase `POST /auth/v1/otp` with `create_user: true`.
+     */
+    suspend fun sendEmailOtp(email: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("No internet connection."))
+        }
+        val cleanEmail = email.trim()
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val body = JSONObject()
+            .put("email", cleanEmail)
+            .put("create_user", true)
+        val reqBuilder = Request.Builder()
+            .url("$root/auth/v1/otp")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("apikey", apiKey)
+            if (!apiKey.startsWith("sb_publishable_")) {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+        }
+        runCatching {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error(parseServerError(response.code, raw))
+                }
+                DonzyxLogger.info("AUTH", "Email OTP requested for $cleanEmail")
+                "6-digit login code sent to $cleanEmail."
+            }
+        }
+    }
+
+    /**
+     * Sends a 6-digit password reset OTP via Supabase `POST /auth/v1/recover`.
+     */
+    suspend fun sendPasswordResetOtp(email: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("No internet connection."))
+        }
+        val cleanEmail = email.trim()
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val body = JSONObject().put("email", cleanEmail)
+        val reqBuilder = Request.Builder()
+            .url("$root/auth/v1/recover")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("apikey", apiKey)
+            if (!apiKey.startsWith("sb_publishable_")) {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+        }
+        runCatching {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error(parseServerError(response.code, raw))
+                }
+                DonzyxLogger.info("AUTH", "Password reset OTP requested for $cleanEmail")
+                "6-digit password reset code sent to $cleanEmail."
+            }
+        }
+    }
+
+    /**
+     * Updates the authenticated user's password via Supabase `PUT /auth/v1/user`.
+     */
+    suspend fun updatePassword(accessToken: String, newPassword: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("No internet connection."))
+        }
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val body = JSONObject().put("password", newPassword)
+        val reqBuilder = Request.Builder()
+            .url("$root/auth/v1/user")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $accessToken")
+            .put(body.toString().toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("apikey", apiKey)
+        }
+        runCatching {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error(parseServerError(response.code, raw))
+                }
+                DonzyxLogger.info("AUTH", "Password updated successfully")
+                Unit
+            }
         }
     }
 
@@ -364,7 +473,7 @@ class AuthService(
                                 AuthResult.OtpRequired(
                                     email = email,
                                     displayName = displayName,
-                                    message = "We sent a fresh verification code to $email. Enter the 6–8 digit code below."
+                                    message = "We sent a fresh 6-digit verification code to $email."
                                 )
                             } else {
                                 val errText = resendResult.exceptionOrNull()?.message.orEmpty()
@@ -385,7 +494,7 @@ class AuthService(
                             AuthResult.OtpRequired(
                                 email = email,
                                 displayName = displayName,
-                                message = "We sent a verification code to $email. Enter the 6–8 digit code below to activate your account."
+                                message = "We sent a 6-digit verification code to $email. Enter it below to activate your account."
                             )
                         }
                     } else {
@@ -501,6 +610,8 @@ class AuthService(
             else -> parsed.ifBlank { "Server returned HTTP $code." }
         }
     }
+
+    fun persistVerifiedSession(session: AuthSession) = persistSession(session)
 
     private fun persistSession(session: AuthSession) {
         keystore.putString(KeystoreManager.KEY_AUTH_USER_ID, session.userId)

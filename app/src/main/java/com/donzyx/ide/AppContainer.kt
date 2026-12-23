@@ -13,13 +13,18 @@ import com.donzyx.ide.core.service.ResumableDownloader
 import com.donzyx.ide.engine.ai.AiRouter
 import com.donzyx.ide.engine.ai.LocalLlamaEngine
 import com.donzyx.ide.engine.builders.CloudBuildClient
+import com.donzyx.ide.core.data.manifests.DistroEntry
+import com.donzyx.ide.engine.proot.BootstrapUpdate
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.server.LocalWebServerManager
 import com.donzyx.ide.engine.terminal.PtySessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import android.net.Uri
@@ -53,6 +58,69 @@ class AppContainer(val context: Context) {
     )
     val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
+
+    // Process-lifetime Linux installation state so navigating to View Logs never resets progress
+    private val _installState = MutableStateFlow(
+        BootstrapUpdate(
+            stepIndex = 0,
+            overallProgress = 0f,
+            headline = "Ready to download & install real Linux RootFS",
+            subText = "Requires active internet and 1.2 GB+ free space.",
+            steps = prootRuntime.defaultSteps()
+        )
+    )
+    val installState: StateFlow<BootstrapUpdate> = _installState.asStateFlow()
+
+    private val _isInstalling = MutableStateFlow(false)
+    val isInstalling: StateFlow<Boolean> = _isInstalling.asStateFlow()
+
+    private val _installStarted = MutableStateFlow(false)
+    val installStarted: StateFlow<Boolean> = _installStarted.asStateFlow()
+
+    private var installJob: Job? = null
+
+    fun startInstall(startFromStep: Int = 0) {
+        if (_isInstalling.value && installJob?.isActive == true) return
+        installJob?.cancel()
+        _installStarted.value = true
+        _isInstalling.value = true
+        installJob = appScope.launch {
+            try {
+                val settings = settingsStore.settings.first()
+                val distros = manifestRepo.loadDistros().distros
+                val distro = distros.firstOrNull { it.id == settings.activeDistroId }
+                    ?: distros.firstOrNull()
+                    ?: DistroEntry(id = "ubuntu-24.04", name = "Ubuntu 24.04.5 LTS")
+                val result = prootRuntime.installDistro(
+                    distro = distro,
+                    deviceId = deviceId,
+                    startFromStep = startFromStep,
+                    onUpdate = { _installState.value = it }
+                )
+                if (result.isSuccess) {
+                    terminalManager.activeDistroId = distro.id
+                    settingsStore.setEnvironmentInstalled(true)
+                } else {
+                    settingsStore.setEnvironmentInstalled(false)
+                }
+            } finally {
+                _isInstalling.value = false
+            }
+        }
+    }
+
+    fun cancelInstall() {
+        installJob?.cancel()
+        installJob = null
+        _isInstalling.value = false
+        val current = _installState.value
+        if (!current.completed) {
+            _installState.value = current.copy(
+                headline = "Installation paused",
+                subText = "Tap Retry Step to continue from step ${current.stepIndex + 1}."
+            )
+        }
+    }
 
     val deviceId: String by lazy {
         val androidId = runCatching {

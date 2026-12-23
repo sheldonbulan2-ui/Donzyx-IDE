@@ -2,7 +2,11 @@ package com.donzyx.ide.core.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -97,29 +101,36 @@ fun DonzyxButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !DonzyxThemeTokens.reduceMotion) 0.98f else 1f,
-        animationSpec = tween(MotionDurations.FAST),
+        targetValue = if (pressed && !DonzyxThemeTokens.reduceMotion) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.65f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "btn_scale"
     )
     val shape = RoundedCornerShape(DonzyxRadii.md)
     val isClickable = enabled && !loading
 
     val content: @Composable RowScope.() -> Unit = {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = if (variant == ButtonVariant.Secondary || variant == ButtonVariant.Ghost) c.textPrimary else Color.White
-            )
-            Spacer(Modifier.width(DonzyxSpacing.sm))
-        } else if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(DonzyxSpacing.sm))
-        }
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (trailingIcon != null && !loading) {
-            Spacer(Modifier.width(DonzyxSpacing.sm))
-            Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+        androidx.compose.animation.Crossfade(targetState = loading, animationSpec = tween(MotionDurations.FAST), label = "btn_load") { isLoad ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.animateContentSize(tween(MotionDurations.FAST))) {
+                if (isLoad) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = if (variant == ButtonVariant.Secondary || variant == ButtonVariant.Ghost) c.textPrimary else Color.White
+                    )
+                    Spacer(Modifier.width(DonzyxSpacing.sm))
+                } else if (leadingIcon != null) {
+                    Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(DonzyxSpacing.sm))
+                }
+                Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (trailingIcon != null && !isLoad) {
+                    Spacer(Modifier.width(DonzyxSpacing.sm))
+                    Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 
@@ -477,7 +488,10 @@ fun DonzyxProgressRing(
     val c = DonzyxThemeTokens.colors
     val animated by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(if (DonzyxThemeTokens.reduceMotion) 0 else 320),
+        animationSpec = tween(
+            durationMillis = if (DonzyxThemeTokens.reduceMotion) 0 else 420,
+            easing = FastOutSlowInEasing
+        ),
         label = "ring_progress"
     )
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {

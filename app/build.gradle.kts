@@ -14,8 +14,8 @@ android {
         applicationId = "com.donzyx.ide"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1088
-        versionName = "1.4.6-stable"
+        versionCode = 1089
+        versionName = "1.4.7-stable"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://evipiujzeteulwrhefvg.supabase.co\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_Q9Zpa9C-zzlfPymDFmH9mw_p35no4DX\"")

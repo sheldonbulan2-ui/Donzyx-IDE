@@ -187,13 +187,19 @@ fun AuthScreen(
     var loadingLabel by remember { mutableStateOf("Please wait...") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Email OTP verification step state
+    // Email OTP verification + Forgot Password state
     var otpStepActive by remember { mutableStateOf(false) }
+    var otpMode by remember { mutableStateOf("signup") } // "signup" | "email" | "recovery"
     var otpEmail by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
     var otpMessage by remember { mutableStateOf("") }
     var resendingOtp by remember { mutableStateOf(false) }
     var resendCooldownSec by remember { mutableStateOf(0) }
+    var forgotStepActive by remember { mutableStateOf(false) }
+    var resetPasswordStepActive by remember { mutableStateOf(false) }
+    var recoverySession by remember { mutableStateOf<com.donzyx.ide.core.auth.AuthSession?>(null) }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmNewPassword by remember { mutableStateOf("") }
     var showBiometricOptIn by remember { mutableStateOf(false) }
 
     LaunchedEffect(resendCooldownSec) {
@@ -267,12 +273,15 @@ fun AuthScreen(
                 }
                 is AuthResult.OtpRequired -> {
                     otpEmail = result.email
+                    otpMode = "signup"
                     otpMessage = result.message
                     otpCode = ""
                     otpStepActive = true
+                    forgotStepActive = false
+                    resetPasswordStepActive = false
                     resendCooldownSec = 60
                     errorMsg = null
-                    onToast("Verification code ready for ${result.email}", false)
+                    onToast("6-digit verification code sent to ${result.email}", false)
                 }
                 is AuthResult.Failure -> {
                     errorMsg = result.message
@@ -281,30 +290,133 @@ fun AuthScreen(
         }
     }
 
+    fun requestEmailOtpLogin() {
+        if (isLoading) return
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            errorMsg = "Enter a valid email address first."
+            return
+        }
+        errorMsg = null
+        loadingLabel = "Sending 6-digit OTP..."
+        isLoading = true
+        scope.launch {
+            val r = container.authService.sendEmailOtp(cleanEmail)
+            isLoading = false
+            r.onSuccess { msg ->
+                otpEmail = cleanEmail
+                otpMode = "email"
+                otpMessage = msg
+                otpCode = ""
+                otpStepActive = true
+                forgotStepActive = false
+                resetPasswordStepActive = false
+                resendCooldownSec = 60
+                onToast(msg, false)
+            }.onFailure {
+                errorMsg = it.message ?: "Failed to send verification code."
+            }
+        }
+    }
+
+    fun requestPasswordReset() {
+        if (isLoading) return
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            errorMsg = "Enter the email address for your account."
+            return
+        }
+        errorMsg = null
+        loadingLabel = "Sending reset code..."
+        isLoading = true
+        scope.launch {
+            val r = container.authService.sendPasswordResetOtp(cleanEmail)
+            isLoading = false
+            r.onSuccess { msg ->
+                otpEmail = cleanEmail
+                otpMode = "recovery"
+                otpMessage = msg
+                otpCode = ""
+                forgotStepActive = false
+                otpStepActive = true
+                resetPasswordStepActive = false
+                resendCooldownSec = 60
+                onToast(msg, false)
+            }.onFailure {
+                errorMsg = it.message ?: "Failed to send reset code."
+            }
+        }
+    }
+
+    fun submitNewPassword() {
+        if (isLoading) return
+        val session = recoverySession
+        if (session == null) {
+            errorMsg = "Recovery session expired. Please request a new reset code."
+            return
+        }
+        if (newPassword.length < 8) {
+            errorMsg = "New password must be at least 8 characters."
+            return
+        }
+        if (newPassword != confirmNewPassword) {
+            errorMsg = "Passwords do not match."
+            return
+        }
+        errorMsg = null
+        loadingLabel = "Updating password..."
+        isLoading = true
+        scope.launch {
+            val r = container.authService.updatePassword(session.accessToken, newPassword)
+            isLoading = false
+            r.onSuccess {
+                container.authService.persistVerifiedSession(session)
+                container.keystore.putString(KeystoreManager.KEY_KEEP_SESSION, "true")
+                container.settingsStore.setDisplayName(session.displayName)
+                container.settingsStore.setHasRegisteredAccount(true)
+                container.settingsStore.setOnboardingStep(OnboardingStep.DEVICE_CHECK)
+                onToast("Password updated! Signed in.", false)
+                onAuthenticated()
+            }.onFailure {
+                errorMsg = it.message ?: "Failed to update password."
+            }
+        }
+    }
+
     fun submitOtp() {
         if (isLoading) return
         errorMsg = null
         val clean = otpCode.filter(Char::isDigit).trim()
-        if (clean.length !in 6..10) {
-            errorMsg = "Enter the 6–8 digit verification code from your email."
+        if (clean.length != 6) {
+            errorMsg = "Enter the 6-digit verification code from your email."
             return
         }
         loadingLabel = "Verifying code..."
         isLoading = true
         scope.launch {
-            val result = container.authService.verifySignupOtp(otpEmail, clean, displayName)
+            val result = container.authService.verifyEmailOtp(otpEmail, clean, type = otpMode, displayName = displayName)
             isLoading = false
             when (result) {
                 is AuthResult.Success -> {
-                    container.keystore.putString(KeystoreManager.KEY_KEEP_SESSION, "true")
-                    container.settingsStore.setDisplayName(result.session.displayName)
-                    container.settingsStore.setHasRegisteredAccount(true)
-                    container.settingsStore.setOnboardingStep(OnboardingStep.DEVICE_CHECK)
-                    onToast("Email verified! Welcome to Donzyx IDE.", false)
-                    if (biometricSupported && !settings.biometricEnabled) {
-                        showBiometricOptIn = true
+                    if (otpMode == "recovery") {
+                        recoverySession = result.session
+                        newPassword = ""
+                        confirmNewPassword = ""
+                        otpStepActive = false
+                        resetPasswordStepActive = true
+                        errorMsg = null
+                        onToast("Code verified! Set your new password.", false)
                     } else {
-                        onAuthenticated()
+                        container.keystore.putString(KeystoreManager.KEY_KEEP_SESSION, "true")
+                        container.settingsStore.setDisplayName(result.session.displayName)
+                        container.settingsStore.setHasRegisteredAccount(true)
+                        container.settingsStore.setOnboardingStep(OnboardingStep.DEVICE_CHECK)
+                        onToast("Email verified! Welcome to Donzyx IDE.", false)
+                        if (biometricSupported && !settings.biometricEnabled) {
+                            showBiometricOptIn = true
+                        } else {
+                            onAuthenticated()
+                        }
                     }
                 }
                 is AuthResult.Failure -> errorMsg = result.message
@@ -349,7 +461,14 @@ fun AuthScreen(
             DonzyxTopBar(
                 title = "Donzyx IDE",
                 onBack = if (isLoading) null else {
-                    { if (otpStepActive) { otpStepActive = false; errorMsg = null } else onBack() }
+                    {
+                        when {
+                            resetPasswordStepActive -> { resetPasswordStepActive = false; errorMsg = null }
+                            forgotStepActive -> { forgotStepActive = false; errorMsg = null }
+                            otpStepActive -> { otpStepActive = false; errorMsg = null }
+                            else -> onBack()
+                        }
+                    }
                 },
                 leadingContent = {
                     DonzyxLogoMark(size = 26.dp)
@@ -363,7 +482,83 @@ fun AuthScreen(
                     .padding(DonzyxSpacing.xl),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (otpStepActive) {
+                if (resetPasswordStepActive) {
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    Text("Set New Password", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+                    Spacer(Modifier.height(DonzyxSpacing.xs))
+                    Text(
+                        "Choose a strong new password (at least 8 characters).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.xl))
+                    DonzyxTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it; errorMsg = null },
+                        label = "New Password",
+                        leadingIcon = Icons.Rounded.Lock,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.md))
+                    DonzyxTextField(
+                        value = confirmNewPassword,
+                        onValueChange = { confirmNewPassword = it; errorMsg = null },
+                        label = "Confirm New Password",
+                        leadingIcon = Icons.Rounded.Lock,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errorMsg != null) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxErrorBanner(message = "Reset Error", detail = errorMsg, retryLabel = "Retry", onRetry = ::submitNewPassword)
+                    }
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    DonzyxButton(
+                        text = "Update Password & Sign In",
+                        onClick = ::submitNewPassword,
+                        enabled = !isLoading,
+                        loading = isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (forgotStepActive) {
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    Text("Forgot Password", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+                    Spacer(Modifier.height(DonzyxSpacing.xs))
+                    Text(
+                        "Enter your account email to receive a 6-digit password reset code.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.xl))
+                    DonzyxTextField(
+                        value = email,
+                        onValueChange = { email = it; errorMsg = null },
+                        label = "Email Address",
+                        placeholder = "you@example.com",
+                        leadingIcon = Icons.Rounded.Email,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errorMsg != null) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxErrorBanner(message = "Reset Error", detail = errorMsg, retryLabel = "Retry", onRetry = ::requestPasswordReset)
+                    }
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    DonzyxButton(
+                        text = "Send 6-Digit Reset Code",
+                        onClick = ::requestPasswordReset,
+                        enabled = !isLoading,
+                        loading = isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.sm))
+                    TextButton(onClick = { forgotStepActive = false; errorMsg = null }) {
+                        Text("Back to Sign In", color = c.textSecondary)
+                    }
+                } else if (otpStepActive) {
                     Spacer(Modifier.height(DonzyxSpacing.lg))
                     Box(
                         modifier = Modifier
@@ -376,10 +571,18 @@ fun AuthScreen(
                         Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = c.accent, modifier = Modifier.size(32.dp))
                     }
                     Spacer(Modifier.height(DonzyxSpacing.lg))
-                    Text("Verify Your Email", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+                    Text(
+                        when (otpMode) {
+                            "recovery" -> "Reset Password Code"
+                            "email" -> "Sign-In Verification"
+                            else -> "Verify Your Email"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = c.textPrimary
+                    )
                     Spacer(Modifier.height(DonzyxSpacing.xs))
                     Text(
-                        otpMessage.ifBlank { "Enter the 6–8 digit verification code sent to $otpEmail." },
+                        otpMessage.ifBlank { "Enter the 6-digit verification code sent to $otpEmail." },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                         textAlign = TextAlign.Center
@@ -387,9 +590,9 @@ fun AuthScreen(
                     Spacer(Modifier.height(DonzyxSpacing.xl))
                     DonzyxTextField(
                         value = otpCode,
-                        onValueChange = { otpCode = it.filter(Char::isDigit).take(8); errorMsg = null },
-                        label = "Verification Code (6–8 digits)",
-                        placeholder = "12345678",
+                        onValueChange = { otpCode = it.filter(Char::isDigit).take(6); errorMsg = null },
+                        label = "6-Digit Verification Code",
+                        placeholder = "123456",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -399,9 +602,9 @@ fun AuthScreen(
                     }
                     Spacer(Modifier.height(DonzyxSpacing.lg))
                     DonzyxButton(
-                        text = "Verify & Continue",
+                        text = if (otpMode == "recovery") "Verify & Reset Password" else "Verify & Continue",
                         onClick = ::submitOtp,
-                        enabled = !isLoading && otpCode.length in 6..8,
+                        enabled = !isLoading && otpCode.length == 6,
                         loading = isLoading,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -413,7 +616,11 @@ fun AuthScreen(
                                 resendingOtp = true
                                 errorMsg = null
                                 scope.launch {
-                                    val r = container.authService.resendSignupOtp(otpEmail)
+                                    val r = when (otpMode) {
+                                        "recovery" -> container.authService.sendPasswordResetOtp(otpEmail)
+                                        "email" -> container.authService.sendEmailOtp(otpEmail)
+                                        else -> container.authService.resendSignupOtp(otpEmail)
+                                    }
                                     resendingOtp = false
                                     r.onSuccess {
                                         resendCooldownSec = 60
@@ -528,6 +735,17 @@ fun AuthScreen(
                         )
                     }
 
+                    if (!isRegister) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { forgotStepActive = true; errorMsg = null }) {
+                                Text("Forgot password?", style = MaterialTheme.typography.bodySmall, color = c.accent)
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(DonzyxSpacing.md))
                     DonzyxButton(
                         text = if (isRegister) "Create Account" else "Sign In",
@@ -536,6 +754,18 @@ fun AuthScreen(
                         loading = isLoading,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (!isRegister) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxButton(
+                            text = "Sign in with Email OTP",
+                            variant = ButtonVariant.Secondary,
+                            leadingIcon = Icons.Rounded.MarkEmailRead,
+                            enabled = !isLoading,
+                            onClick = ::requestEmailOtpLogin,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     Spacer(Modifier.height(DonzyxSpacing.sm))
                     DonzyxButton(
