@@ -378,10 +378,7 @@ fun PermissionsScreen(
         return mapOf(
             "storage" to storageOk,
             "bg" to bgOk,
-            "notif" to notifOk,
-            "install" to installOk,
-            "camera" to cameraOk,
-            "mic" to micOk
+            "install" to installOk
         )
     }
 
@@ -454,7 +451,7 @@ fun PermissionsScreen(
         ),
         Triple(
             "bg",
-            Triple("Run in Background", "Exempt from battery optimization for builds & Linux installs", Icons.Rounded.BatteryChargingFull),
+            Triple("Run in Background", "Optional — keeps builds & Linux installs alive", Icons.Rounded.BatteryChargingFull),
             c.info to {
                 val ok = runCatching {
                     context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
@@ -465,53 +462,18 @@ fun PermissionsScreen(
             }
         ),
         Triple(
-            "notif",
-            Triple("Notifications", "Progress alerts for downloads, builds, and errors", Icons.Rounded.Notifications),
-            Color(0xFFA78BFA) to {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    multiLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                } else {
-                    runCatching {
-                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        }
-                        context.startActivity(intent)
-                    }.onFailure { openAppDetails() }
-                }
-            }
-        ),
-        Triple(
             "install",
-            Triple("Install Unknown Apps", "Allow installing APKs built from your projects", Icons.Rounded.SystemUpdateAlt),
+            Triple("Install Unknown Apps", "Optional — only needed when installing built APKs", Icons.Rounded.SystemUpdateAlt),
             c.success to {
                 runCatching {
                     context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
                 }.onFailure { openAppDetails() }
             }
-        ),
-        Triple(
-            "camera",
-            Triple("Camera & Photos", "Capture UI sketches or attach images to AI chat", Icons.Rounded.CameraAlt),
-            Color(0xFF38BDF8) to {
-                val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.READ_MEDIA_IMAGES
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                }
-                multiLauncher.launch(arrayOf(Manifest.permission.CAMERA, mediaPerm))
-            }
-        ),
-        Triple(
-            "mic",
-            Triple("Microphone", "Hands-free voice coding prompts", Icons.Rounded.Mic),
-            Color(0xFFF43F5E) to {
-                multiLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-            }
         )
     )
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
-        DonzyxTopBar(title = "Permissions Required", onBack = onBack)
+        DonzyxTopBar(title = "Optional Permissions", onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -520,9 +482,9 @@ fun PermissionsScreen(
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Permissions (Android 8–15 Safe)", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
+            Text("Permissions (Optional)", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
             Text(
-                "Toggle each permission you want to grant. Returning from Android Settings refreshes statuses automatically without losing your place.",
+                "You can continue anytime even without enabling these. Notifications, Camera & Photos, and Microphone will only be requested when you actually use those features.",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.textSecondary
             )
@@ -559,31 +521,13 @@ fun PermissionsScreen(
                 horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)
             ) {
                 DonzyxButton(
-                    text = "Grant Runtime",
-                    variant = ButtonVariant.Secondary,
-                    onClick = {
-                        val runtimePerms = buildList {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                                add(Manifest.permission.READ_MEDIA_IMAGES)
-                            } else {
-                                add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                            }
-                            add(Manifest.permission.CAMERA)
-                            add(Manifest.permission.RECORD_AUDIO)
-                        }.toTypedArray()
-                        multiLauncher.launch(runtimePerms)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                DonzyxButton(
                     text = "Continue",
                     trailingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
                     onClick = {
                         scope.launch { container.settingsStore.setOnboardingStep(OnboardingStep.AI_SETUP) }
                         onContinue()
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
