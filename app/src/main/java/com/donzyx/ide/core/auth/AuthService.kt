@@ -33,6 +33,7 @@ data class AuthSession(
 
 sealed interface AuthResult {
     data class Success(val session: AuthSession) : AuthResult
+    data class OtpRequired(val email: String, val displayName: String, val message: String) : AuthResult
     data class Failure(val message: String, val httpCode: Int? = null, val needsServerConfig: Boolean = false) : AuthResult
 }
 
@@ -193,6 +194,93 @@ class AuthService(
         return map
     }
 
+    /**
+     * Verifies a 6-digit Supabase signup OTP code via `POST /auth/v1/verify`.
+     */
+    suspend fun verifySignupOtp(
+        email: String,
+        otpCode: String,
+        displayName: String = ""
+    ): AuthResult = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext AuthResult.Failure("No internet connection. Connect to Wi-Fi or mobile data and retry.")
+        }
+        val cleanEmail = email.trim()
+        val cleanCode = otpCode.filter(Char::isDigit).trim()
+        if (cleanCode.length < 6) {
+            return@withContext AuthResult.Failure("Enter the 6-digit verification code sent to your email.")
+        }
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val body = JSONObject()
+            .put("type", "signup")
+            .put("email", cleanEmail)
+            .put("token", cleanCode)
+        val reqBuilder = Request.Builder()
+            .url("$root/auth/v1/verify")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("apikey", apiKey)
+            if (!apiKey.startsWith("sb_publishable_")) {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+        }
+        try {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val friendly = parseServerError(response.code, raw)
+                    DonzyxLogger.warn("AUTH", "OTP verify failed HTTP ${response.code}: $friendly")
+                    return@withContext AuthResult.Failure(friendly, httpCode = response.code)
+                }
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return@withContext AuthResult.Failure("Invalid JSON returned by server.", httpCode = response.code)
+                val session = parseSession(AuthBackendMode.SUPABASE, obj, cleanEmail, displayName)
+                    ?: return@withContext AuthResult.Failure("Verification succeeded but no session token was returned.", httpCode = response.code)
+                persistSession(session)
+                DonzyxLogger.info("AUTH", "Email OTP verified for ${session.email}")
+                AuthResult.Success(session)
+            }
+        } catch (e: Exception) {
+            DonzyxLogger.error("AUTH", "OTP verify error", e)
+            AuthResult.Failure(e.message ?: "Unable to verify code.")
+        }
+    }
+
+    /**
+     * Resends the Supabase signup confirmation OTP email via `POST /auth/v1/resend`.
+     */
+    suspend fun resendSignupOtp(email: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("No internet connection."))
+        }
+        val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
+        val apiKey = currentApiKey()
+        val body = JSONObject()
+            .put("type", "signup")
+            .put("email", email.trim())
+        val reqBuilder = Request.Builder()
+            .url("$root/auth/v1/resend")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("apikey", apiKey)
+            if (!apiKey.startsWith("sb_publishable_")) {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+        }
+        runCatching {
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    error(parseServerError(response.code, raw))
+                }
+                "Verification code resent to ${email.trim()}."
+            }
+        }
+    }
+
     suspend fun register(
         email: String,
         password: String,
@@ -264,11 +352,22 @@ class AuthService(
                     ?: return@withContext AuthResult.Failure("Invalid JSON returned by auth server.", httpCode = response.code)
 
                 val session = parseSession(detectedMode, obj, email, displayName)
-                    ?: return@withContext AuthResult.Failure(
-                        if (isRegister) "Account created! Please check your email inbox and click the confirmation link before signing in."
-                        else "Server response did not contain a valid session access token.",
-                        httpCode = response.code
-                    )
+                if (session == null) {
+                    return@withContext if (isRegister && detectedMode == AuthBackendMode.SUPABASE) {
+                        DonzyxLogger.info("AUTH", "Signup succeeded; OTP verification required for $email")
+                        AuthResult.OtpRequired(
+                            email = email,
+                            displayName = displayName,
+                            message = "We sent a 6-digit verification code to $email. Enter it below to activate your account."
+                        )
+                    } else {
+                        AuthResult.Failure(
+                            if (isRegister) "Account created! Please check your email inbox to verify your account before signing in."
+                            else "Server response did not contain a valid session access token.",
+                            httpCode = response.code
+                        )
+                    }
+                }
 
                 persistSession(session)
                 DonzyxLogger.info("AUTH", "Authenticated session saved for ${session.email}")

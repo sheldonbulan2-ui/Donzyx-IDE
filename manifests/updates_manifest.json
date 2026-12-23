@@ -1,14 +1,12 @@
 {
-  "latestVersion": "1.4.4-stable",
-  "latestVersionCode": 1086,
+  "latestVersion": "1.4.5-stable",
+  "latestVersionCode": 1087,
   "openCodeVersion": "2.1.4",
-  "releasedAt": "2026-12-22",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.4-debug.apk",
+  "releasedAt": "2026-12-23",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.5-debug.apk",
   "changelog": [
-    "Preconfigured Supabase Auth (project URL + publishable key only; zero DB passwords in APK)",
-    "Fixed modern Supabase sb_publishable_ key header handling (apikey header)",
-    "Added real Google OAuth deep-link callback (donzyxide://auth/callback) with live provider status check",
-    "Verified real PRoot Android binaries (arm64-v8a & armeabi-v7a) and real RootFS download/extraction",
-    "Android 8.0-15 (API 26-35) crash-safe permissions, DataStore step persistence, and multi-protocol AI router"
+    "Fixed signup bug where email confirmation caused 'Authentication Failed' banner — now opens real 6-digit Email OTP verification screen",
+    "Added real Supabase OTP verify (/auth/v1/verify) and Resend Code (/auth/v1/resend) flow",
+    "Removed Unique Device ID card, Auth Server Settings button, and Supabase Connected badge from Create Account / Sign In screens"
   ]
 }

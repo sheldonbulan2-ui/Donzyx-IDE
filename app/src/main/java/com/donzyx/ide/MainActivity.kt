@@ -161,6 +161,9 @@ private fun DonzyxAppRoot(startDestination: String) {
                     popUpTo(0) { inclusive = true }
                 }
             }
+            is com.donzyx.ide.core.auth.AuthResult.OtpRequired -> {
+                showToast(res.message, false)
+            }
             is com.donzyx.ide.core.auth.AuthResult.Failure -> {
                 showToast(res.message, true)
             }

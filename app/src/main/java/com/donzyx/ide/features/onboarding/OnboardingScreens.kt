@@ -1,8 +1,5 @@
 package com.donzyx.ide.features.onboarding
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -16,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -34,14 +31,12 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -74,6 +69,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -94,7 +90,6 @@ import com.donzyx.ide.core.ui.components.DonzyxErrorBanner
 import com.donzyx.ide.core.ui.components.DonzyxLogoMark
 import com.donzyx.ide.core.ui.components.DonzyxTextField
 import com.donzyx.ide.core.ui.components.DonzyxTopBar
-import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
@@ -158,7 +153,7 @@ fun SplashScreen(
                 }
             }
             Text(
-                "OpenCode Powered • v1.4.3-stable • PRoot Linux Architecture",
+                "OpenCode Powered • v1.4.5-stable • PRoot Linux Architecture",
                 style = MaterialTheme.typography.labelSmall,
                 color = c.textMuted,
                 textAlign = TextAlign.Center
@@ -189,10 +184,15 @@ fun AuthScreen(
     var acceptTerms by remember { mutableStateOf(false) }
     var keepSession by remember { mutableStateOf(true) }
     var isLoading by remember { mutableStateOf(false) }
+    var loadingLabel by remember { mutableStateOf("Please wait...") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var showServerDialog by remember { mutableStateOf(false) }
-    var serverUrlInput by remember { mutableStateOf(container.authService.currentBaseUrl()) }
-    var serverKeyInput by remember { mutableStateOf(container.authService.currentApiKey()) }
+
+    // Email OTP verification step state
+    var otpStepActive by remember { mutableStateOf(false) }
+    var otpEmail by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var otpMessage by remember { mutableStateOf("") }
+    var resendingOtp by remember { mutableStateOf(false) }
     var showBiometricOptIn by remember { mutableStateOf(false) }
 
     val deviceId = container.deviceId
@@ -209,13 +209,7 @@ fun AuthScreen(
         }.getOrDefault(false)
     }
     val hasRegisteredAccount = settings.hasRegisteredAccount && container.keystore.hasRegisteredAccount()
-    val showBiometricButton = hasRegisteredAccount && biometricSupported && settings.biometricEnabled
-
-    fun copyDeviceId() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Donzyx Device ID", deviceId))
-        onToast("Device ID copied: $deviceId", false)
-    }
+    val showBiometricButton = !otpStepActive && hasRegisteredAccount && biometricSupported && settings.biometricEnabled
 
     fun submit() {
         if (isLoading) return
@@ -238,10 +232,11 @@ fun AuthScreen(
             return
         }
         if (!container.authService.isNetworkAvailable()) {
-            errorMsg = "No internet connection. Connect to Wi-Fi or mobile data to ${if (isRegister) "create an account" else "sign in"}."
+            errorMsg = "No internet connection. Connect to Wi-Fi or mobile data and try again."
             return
         }
 
+        loadingLabel = if (isRegister) "Creating your account..." else "Signing in..."
         isLoading = true
         scope.launch {
             val result = if (isRegister) {
@@ -262,22 +257,56 @@ fun AuthScreen(
                         onAuthenticated()
                     }
                 }
+                is AuthResult.OtpRequired -> {
+                    otpEmail = result.email
+                    otpMessage = result.message
+                    otpCode = ""
+                    otpStepActive = true
+                    errorMsg = null
+                    onToast("Verification code sent to ${result.email}", false)
+                }
                 is AuthResult.Failure -> {
                     errorMsg = result.message
-                    if (result.needsServerConfig) {
-                        showServerDialog = true
+                }
+            }
+        }
+    }
+
+    fun submitOtp() {
+        if (isLoading) return
+        errorMsg = null
+        val clean = otpCode.filter(Char::isDigit).trim()
+        if (clean.length < 6) {
+            errorMsg = "Enter the 6-digit verification code from your email."
+            return
+        }
+        loadingLabel = "Verifying code..."
+        isLoading = true
+        scope.launch {
+            val result = container.authService.verifySignupOtp(otpEmail, clean, displayName)
+            isLoading = false
+            when (result) {
+                is AuthResult.Success -> {
+                    container.keystore.putString(KeystoreManager.KEY_KEEP_SESSION, "true")
+                    container.settingsStore.setDisplayName(result.session.displayName)
+                    container.settingsStore.setHasRegisteredAccount(true)
+                    container.settingsStore.setOnboardingStep(OnboardingStep.DEVICE_CHECK)
+                    onToast("Email verified! Welcome to Donzyx IDE.", false)
+                    if (biometricSupported && !settings.biometricEnabled) {
+                        showBiometricOptIn = true
+                    } else {
+                        onAuthenticated()
                     }
                 }
+                is AuthResult.Failure -> errorMsg = result.message
+                is AuthResult.OtpRequired -> errorMsg = result.message
             }
         }
     }
 
     fun triggerBiometricLogin() {
         val activity = context as? FragmentActivity
-        if (activity == null || !showBiometricButton) {
-            onToast("Biometric unlock is unavailable until an account is registered and opted in.", true)
-            return
-        }
+        if (activity == null || !showBiometricButton) return
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Unlock Donzyx IDE")
             .setSubtitle("Verify your identity to continue")
@@ -310,15 +339,12 @@ fun AuthScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             DonzyxTopBar(
                 title = "Donzyx IDE",
-                onBack = if (isLoading) null else onBack,
+                onBack = if (isLoading) null else {
+                    { if (otpStepActive) { otpStepActive = false; errorMsg = null } else onBack() }
+                },
                 leadingContent = {
                     DonzyxLogoMark(size = 26.dp)
                     Spacer(Modifier.width(6.dp))
-                },
-                actions = {
-                    IconButton(onClick = { showServerDialog = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Dns, contentDescription = "Auth Server Config", tint = c.textSecondary)
-                    }
                 }
             )
             Column(
@@ -328,195 +354,229 @@ fun AuthScreen(
                     .padding(DonzyxSpacing.xl),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = if (isRegister) "Create Account" else "Sign In",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = c.textPrimary
-                )
-                Spacer(Modifier.height(DonzyxSpacing.xs))
-                Text(
-                    text = "A real account is required before setting up your Linux workspace.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(DonzyxSpacing.md))
-
-                DonzyxCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = DonzyxSpacing.md, vertical = DonzyxSpacing.sm),
-                    cornerRadius = DonzyxRadii.md,
-                    onClick = ::copyDeviceId
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = c.info, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(DonzyxSpacing.sm))
-                        Column(Modifier.weight(1f)) {
-                            Text("Unique Device ID", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
-                            Text(deviceId, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                        }
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Device ID", tint = c.accent, modifier = Modifier.size(18.dp))
+                if (otpStepActive) {
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(c.accentSoft)
+                            .border(1.5.dp, c.accent.copy(alpha = 0.5f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = c.accent, modifier = Modifier.size(32.dp))
                     }
-                }
-
-                Spacer(Modifier.height(DonzyxSpacing.lg))
-
-                if (isRegister) {
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    Text("Verify Your Email", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+                    Spacer(Modifier.height(DonzyxSpacing.xs))
+                    Text(
+                        otpMessage.ifBlank { "Enter the 6-digit verification code sent to $otpEmail." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.xl))
                     DonzyxTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = "Display Name",
-                        placeholder = "Your name",
+                        value = otpCode,
+                        onValueChange = { otpCode = it.filter(Char::isDigit).take(6); errorMsg = null },
+                        label = "6-Digit Verification Code",
+                        placeholder = "123456",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errorMsg != null) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxErrorBanner(message = "Verification Error", detail = errorMsg, retryLabel = "Retry", onRetry = ::submitOtp)
+                    }
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    DonzyxButton(
+                        text = "Verify & Continue",
+                        onClick = ::submitOtp,
+                        enabled = !isLoading && otpCode.length == 6,
+                        loading = isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = !resendingOtp && !isLoading,
+                            onClick = {
+                                resendingOtp = true
+                                errorMsg = null
+                                scope.launch {
+                                    val r = container.authService.resendSignupOtp(otpEmail)
+                                    resendingOtp = false
+                                    r.onSuccess { onToast(it, false) }
+                                        .onFailure { errorMsg = it.message ?: "Failed to resend code." }
+                                }
+                            }
+                        ) {
+                            Text(if (resendingOtp) "Sending..." else "Resend Code", color = c.accent)
+                        }
+                        Text("•", color = c.textMuted)
+                        TextButton(onClick = { otpStepActive = false; isRegister = false; errorMsg = null }) {
+                            Text("Back to Sign In", color = c.textSecondary)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (isRegister) "Create Account" else "Sign In",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = c.textPrimary
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.xs))
+                    Text(
+                        text = if (isRegister) "Sign up with your email to receive a verification code."
+                        else "Welcome back! Sign in to access your workspace.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(DonzyxSpacing.xl))
+
+                    if (isRegister) {
+                        DonzyxTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            label = "Display Name",
+                            placeholder = "Your name",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(DonzyxSpacing.md))
+                    }
+
+                    DonzyxTextField(
+                        value = email,
+                        onValueChange = { email = it; errorMsg = null },
+                        label = "Email Address",
+                        placeholder = "you@example.com",
+                        leadingIcon = Icons.Rounded.Email,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(DonzyxSpacing.md))
-                }
 
-                DonzyxTextField(
-                    value = email,
-                    onValueChange = { email = it; errorMsg = null },
-                    label = "Email Address",
-                    placeholder = "dev@donzyx.com",
-                    leadingIcon = Icons.Rounded.Email,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(DonzyxSpacing.md))
-
-                DonzyxTextField(
-                    value = password,
-                    onValueChange = { password = it; errorMsg = null },
-                    label = "Password",
-                    leadingIcon = Icons.Rounded.Lock,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailing = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Toggle password",
-                                tint = c.textSecondary
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (isRegister) {
-                    Spacer(Modifier.height(DonzyxSpacing.md))
                     DonzyxTextField(
-                        value = confirmPassword,
-                        onValueChange = { confirmPassword = it; errorMsg = null },
-                        label = "Confirm Password",
+                        value = password,
+                        onValueChange = { password = it; errorMsg = null },
+                        label = "Password",
                         leadingIcon = Icons.Rounded.Lock,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailing = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Toggle password",
+                                    tint = c.textSecondary
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                Spacer(Modifier.height(DonzyxSpacing.sm))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Checkbox(
-                        checked = if (isRegister) acceptTerms else keepSession,
-                        onCheckedChange = { if (isRegister) acceptTerms = it else keepSession = it },
-                        colors = CheckboxDefaults.colors(checkedColor = c.accent, uncheckedColor = c.textMuted)
-                    )
-                    Text(
-                        text = if (isRegister) "I agree to the Terms of Service & Privacy Policy" else "Keep session active",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary
-                    )
-                }
+                    if (isRegister) {
+                        Spacer(Modifier.height(DonzyxSpacing.md))
+                        DonzyxTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it; errorMsg = null },
+                            label = "Confirm Password",
+                            leadingIcon = Icons.Rounded.Lock,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
-                if (errorMsg != null) {
                     Spacer(Modifier.height(DonzyxSpacing.sm))
-                    DonzyxErrorBanner(
-                        message = "Authentication Failed",
-                        detail = errorMsg,
-                        retryLabel = "Retry",
-                        onRetry = ::submit
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = if (isRegister) acceptTerms else keepSession,
+                            onCheckedChange = { if (isRegister) acceptTerms = it else keepSession = it },
+                            colors = CheckboxDefaults.colors(checkedColor = c.accent, uncheckedColor = c.textMuted)
+                        )
+                        Text(
+                            text = if (isRegister) "I agree to the Terms of Service & Privacy Policy" else "Keep session active",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                    }
+
+                    if (errorMsg != null) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxErrorBanner(
+                            message = if (isRegister) "Registration Error" else "Sign-In Error",
+                            detail = errorMsg,
+                            retryLabel = "Retry",
+                            onRetry = ::submit
+                        )
+                    }
+
+                    Spacer(Modifier.height(DonzyxSpacing.md))
+                    DonzyxButton(
+                        text = if (isRegister) "Create Account" else "Sign In",
+                        onClick = ::submit,
+                        enabled = !isLoading,
+                        loading = isLoading,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                Spacer(Modifier.height(DonzyxSpacing.md))
-                DonzyxButton(
-                    text = if (isRegister) "Register" else "Sign In",
-                    onClick = ::submit,
-                    enabled = !isLoading,
-                    loading = isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(DonzyxSpacing.sm))
-                DonzyxButton(
-                    text = "Continue with Google",
-                    variant = ButtonVariant.Secondary,
-                    enabled = !isLoading,
-                    onClick = {
-                        if (!container.authService.isNetworkAvailable()) {
-                            errorMsg = "No internet connection. Connect to Wi-Fi or mobile data first."
-                            return@DonzyxButton
-                        }
-                        isLoading = true
-                        errorMsg = null
-                        scope.launch {
-                            val st = container.authService.fetchSupabaseStatus()
-                            isLoading = false
-                            when {
-                                !st.reachable -> {
-                                    errorMsg = "Could not reach Supabase Auth (${st.error ?: "offline"})."
-                                }
-                                !st.googleEnabled -> {
-                                    errorMsg = "Google Sign-In is not enabled yet in Supabase Dashboard. Go to Authentication → Providers → Google, enable it, and add Redirect URL: donzyxide://auth/callback"
-                                }
-                                else -> {
-                                    val authUrl = container.authService.buildGoogleOAuthUrl(deviceId)
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                                    }.onFailure {
-                                        errorMsg = "No browser available to complete Google sign-in: ${it.message}"
+                    Spacer(Modifier.height(DonzyxSpacing.sm))
+                    DonzyxButton(
+                        text = "Continue with Google",
+                        variant = ButtonVariant.Secondary,
+                        enabled = !isLoading,
+                        onClick = {
+                            if (!container.authService.isNetworkAvailable()) {
+                                errorMsg = "No internet connection. Connect to Wi-Fi or mobile data first."
+                                return@DonzyxButton
+                            }
+                            loadingLabel = "Opening Google Sign-In..."
+                            isLoading = true
+                            errorMsg = null
+                            scope.launch {
+                                val st = container.authService.fetchSupabaseStatus()
+                                isLoading = false
+                                when {
+                                    !st.reachable -> errorMsg = "Unable to reach authentication server (${st.error ?: "offline"})."
+                                    !st.googleEnabled -> errorMsg = "Google Sign-In is currently unavailable. Please use email sign-up or try again later."
+                                    else -> {
+                                        val authUrl = container.authService.buildGoogleOAuthUrl(deviceId)
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                                        }.onFailure {
+                                            errorMsg = "No browser available to complete Google sign-in."
+                                        }
                                     }
                                 }
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (showBiometricButton) {
-                    Spacer(Modifier.height(DonzyxSpacing.sm))
-                    DonzyxButton(
-                        text = "Unlock with Biometrics",
-                        variant = ButtonVariant.Secondary,
-                        leadingIcon = Icons.Rounded.Fingerprint,
-                        onClick = ::triggerBiometricLogin,
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                Spacer(Modifier.height(DonzyxSpacing.md))
-                DonzyxBadge(
-                    text = if (container.authService.isSupabaseConfigured()) "Supabase Connected" else "Custom Auth Server",
-                    color = if (container.authService.isSupabaseConfigured()) c.success else c.info
-                )
-                DonzyxButton(
-                    text = "Auth Server Settings",
-                    variant = ButtonVariant.Ghost,
-                    leadingIcon = Icons.Rounded.Dns,
-                    onClick = { showServerDialog = true }
-                )
-
-                Spacer(Modifier.height(DonzyxSpacing.sm))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (isRegister) "Already have an account?" else "Need an account?",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.textSecondary
-                    )
-                    TextButton(onClick = { isRegister = !isRegister; errorMsg = null }, enabled = !isLoading) {
-                        Text(
-                            if (isRegister) "Sign In" else "Create Account",
-                            color = c.accent,
-                            style = MaterialTheme.typography.labelLarge
+                    if (showBiometricButton) {
+                        Spacer(Modifier.height(DonzyxSpacing.sm))
+                        DonzyxButton(
+                            text = "Unlock with Biometrics",
+                            variant = ButtonVariant.Secondary,
+                            leadingIcon = Icons.Rounded.Fingerprint,
+                            onClick = ::triggerBiometricLogin,
+                            modifier = Modifier.fillMaxWidth()
                         )
+                    }
+
+                    Spacer(Modifier.height(DonzyxSpacing.lg))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (isRegister) "Already have an account?" else "Need an account?",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                        TextButton(onClick = { isRegister = !isRegister; errorMsg = null }, enabled = !isLoading) {
+                            Text(
+                                if (isRegister) "Sign In" else "Create Account",
+                                color = c.accent,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
             }
@@ -530,64 +590,17 @@ fun AuthScreen(
                     .background(Color.Black.copy(alpha = 0.72f)),
                 contentAlignment = Alignment.Center
             ) {
-                DonzyxCard(
-                    highlighted = true,
-                    modifier = Modifier.padding(DonzyxSpacing.xxl)
-                ) {
+                DonzyxCard(highlighted = true, modifier = Modifier.padding(DonzyxSpacing.xxl)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(DonzyxSpacing.md)) {
                         CircularProgressIndicator(color = c.accent, strokeWidth = 3.dp, modifier = Modifier.size(44.dp))
                         Spacer(Modifier.height(DonzyxSpacing.md))
-                        Text(
-                            if (isRegister) "Creating your account..." else "Signing in...",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.textPrimary
-                        )
+                        Text(loadingLabel, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Waiting for real server confirmation (30s timeout).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                        Text("Please keep the app open while we verify.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary, textAlign = TextAlign.Center)
                     }
                 }
             }
         }
-    }
-
-    if (showServerDialog) {
-        AlertDialog(
-            onDismissRequest = { showServerDialog = false },
-            title = { Text("Auth Backend Configuration") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter your Supabase Auth URL (https://xxx.supabase.co), Firebase Identity Toolkit URL, or custom REST auth base URL.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    DonzyxTextField(
-                        value = serverUrlInput,
-                        onValueChange = { serverUrlInput = it },
-                        label = "Auth Base URL",
-                        placeholder = "https://your-project.supabase.co"
-                    )
-                    DonzyxTextField(
-                        value = serverKeyInput,
-                        onValueChange = { serverKeyInput = it },
-                        label = "Anon / Public API Key",
-                        visualTransformation = PasswordVisualTransformation()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    container.authService.saveAuthServerConfig(serverUrlInput, serverKeyInput)
-                    showServerDialog = false
-                    onToast("Auth server configuration saved", false)
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showServerDialog = false }) { Text("Cancel") } }
-        )
     }
 
     if (showBiometricOptIn) {
@@ -605,10 +618,7 @@ fun AuthScreen(
                 }) { Text("Enable") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showBiometricOptIn = false
-                    onAuthenticated()
-                }) { Text("Not Now") }
+                TextButton(onClick = { showBiometricOptIn = false; onAuthenticated() }) { Text("Not Now") }
             }
         )
     }
@@ -682,7 +692,7 @@ fun DiagnosticsScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text("System Compatibility Check", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                        Text("${snapshot.model} • Device ${container.deviceId}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        Text(snapshot.model, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                     }
                 }
             }
