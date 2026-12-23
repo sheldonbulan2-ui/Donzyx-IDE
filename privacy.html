@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Donzyx IDE</title>
+  <meta name="description" content="Privacy Policy for Donzyx IDE Android application and web panel, detailing Google OAuth, Supabase authentication, data usage, storage, and user rights." />
+  <link rel="stylesheet" href="web-panel/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <span class="brand-text">Donzyx IDE</span>
+        <span class="pill pill-accent">Privacy Policy</span>
+      </a>
+      <nav class="nav">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      <article class="card" style="max-width: 860px; margin: 0 auto;">
+        <span class="pill pill-info">Effective Date: December 23, 2026</span>
+        <h1 style="font-size: 32px; margin-top: 12px;">Privacy Policy for Donzyx IDE</h1>
+        <p class="lead">
+          Donzyx IDE (<code>com.donzyx.ide</code>) is developed and maintained by Sheldon Bulan (contact:
+          <a href="mailto:sheldonbulan2@gmail.com" style="color: var(--info);">sheldonbulan2@gmail.com</a>).
+          This Privacy Policy explains what information Donzyx IDE collects, how it is used, how it is stored, and how you can delete your data.
+        </p>
+
+        <h2>1. Information We Collect</h2>
+        <ul class="bullet-list">
+          <li><strong>Account Information (Email &amp; Google Sign-In):</strong> When you register or sign in via email/password or Google OAuth (handled by Supabase Auth), we receive your email address, display name, and authentication user ID. Google Sign-In requests only the standard <code>email</code> and <code>profile</code> scopes.</li>
+          <li><strong>App-Generated Device Identifier:</strong> Donzyx IDE generates a random privacy-safe identifier formatted as <code>DNZ-XXXX-XXXX</code> stored locally in encrypted storage to associate your workspace with your account. We do <strong>not</strong> collect IMEI, hardware serial numbers, or MAC addresses.</li>
+          <li><strong>Local Workspace &amp; Code Files:</strong> All source code, project files, terminal logs, and optional Linux RootFS environments are stored locally on your Android device inside the app's private storage directory.</li>
+          <li><strong>User-Provided API Keys:</strong> Any AI provider API keys (e.g., Gemini, OpenRouter, Groq, Anthropic) or GitHub Personal Access Tokens you enter are stored exclusively on your device using Android Keystore (<code>AES-256-GCM</code> encrypted storage). They are never sent to our servers.</li>
+        </ul>
+
+        <h2>2. How We Use Information</h2>
+        <ul class="bullet-list">
+          <li>Authenticate your account and maintain your signed-in session inside Donzyx IDE.</li>
+          <li>Display your profile name and link your workspace configuration.</li>
+          <li>Provide core IDE features including local compilation, embedded web preview, file management, and optional user-initiated requests to third-party AI APIs you configure.</li>
+        </ul>
+
+        <h2>3. Data Sharing &amp; Third-Party Services</h2>
+        <ul class="bullet-list">
+          <li>We do <strong>not</strong> sell, rent, or trade your personal information to third parties.</li>
+          <li><strong>Supabase Auth:</strong> Processes account registration, login sessions, and profile records (<code>id</code>, <code>email</code>, <code>display_name</code>, <code>device_id</code>) with Row-Level Security (RLS) enabled.</li>
+          <li><strong>Google OAuth:</strong> Used only when you choose <em>Continue with Google</em> to verify your identity. Our use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.</li>
+          <li><strong>Third-Party AI Providers:</strong> When you send a prompt using your own API key (BYOK), that prompt is transmitted directly from your device to the provider you selected.</li>
+        </ul>
+
+        <h2>4. Data Security &amp; Retention</h2>
+        <ul class="bullet-list">
+          <li>All authentication traffic uses HTTPS/TLS encryption.</li>
+          <li>Sensitive tokens and API keys on the device are encrypted with Android Keystore (<code>AES-256-GCM</code>) and automatically redacted from runtime logs.</li>
+          <li>Account data is retained only while your account remains active.</li>
+        </ul>
+
+        <h2>5. Data Deletion &amp; Your Rights</h2>
+        <p class="section-sub">
+          You may request access to, correction of, or permanent deletion of your Donzyx IDE account and associated profile data at any time by emailing
+          <a href="mailto:sheldonbulan2@gmail.com" style="color: var(--info);">sheldonbulan2@gmail.com</a>
+          with the subject line <code>Donzyx IDE Data Deletion Request</code> and the email address registered with your account. We will delete your Supabase authentication record and profile data within 7 business days.
+          To remove all local files, projects, and cached keys, uninstall Donzyx IDE or clear app storage in Android Settings.
+        </p>
+
+        <h2>6. Children's Privacy</h2>
+        <p class="section-sub">
+          Donzyx IDE is not directed to children under 13, and we do not knowingly collect personal information from children under 13.
+        </p>
+
+        <h2>7. Changes to This Policy</h2>
+        <p class="section-sub">
+          We may update this Privacy Policy periodically. Changes will be published at
+          <code>https://donzyx-ide-panel.vercel.app/privacy</code> with an updated effective date.
+        </p>
+
+        <h2>8. Contact Us</h2>
+        <p class="section-sub">
+          Email: <a href="mailto:sheldonbulan2@gmail.com" style="color: var(--info);">sheldonbulan2@gmail.com</a><br/>
+          Website: <a href="https://donzyx-ide-panel.vercel.app" style="color: var(--info);">https://donzyx-ide-panel.vercel.app</a><br/>
+          Repository: <a href="https://github.com/sheldonbulan2-ui/Donzyx-IDE" style="color: var(--info);">https://github.com/sheldonbulan2-ui/Donzyx-IDE</a>
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Donzyx IDE • Privacy Policy</span>
+      <span><a href="/">Home</a> • <a href="/terms">Terms of Service</a></span>
+    </div>
+  </footer>
+</body>
+</html>
