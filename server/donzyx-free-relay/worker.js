@@ -9,7 +9,9 @@
 
 const DAILY_TOKEN_LIMIT = 100_000;
 const MAX_REQ_PER_MIN = 20;
+const AUTH_CACHE_TTL_MS = 30_000;
 const IP_RATE_LIMIT = new Map();
+const AUTH_CACHE = new Map();
 
 function corsHeaders(extra = {}) {
   return {
@@ -60,23 +62,32 @@ async function verifyUserAndQuota(authHeader, env) {
   const token = authHeader.slice(7).trim();
   if (!token) return { error: "Empty access token.", status: 401 };
 
+  // 30s edge isolate cache cuts ~1s Vercel/TiDB roundtrip on back-to-back chat messages
+  const cached = AUTH_CACHE.get(token);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.value;
+  }
+
   const resp = await fetch(`${authApiBase(env)}/api/auth/me`, {
     method: "GET",
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!resp.ok) {
+    AUTH_CACHE.delete(token);
     return { error: "Invalid or expired login session. Please sign in again.", status: 401 };
   }
   const data = await resp.json();
   if (!data?.user?.id) {
     return { error: "Unable to resolve user identity.", status: 401 };
   }
-  return {
+  const resolved = {
     token,
     userId: data.user.id,
     email: data.user.email || "",
     quota: data.quota || { limit: DAILY_TOKEN_LIMIT, used: 0, remaining: DAILY_TOKEN_LIMIT },
   };
+  AUTH_CACHE.set(token, { value: resolved, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+  return resolved;
 }
 
 async function addTokensInTidb(token, tokens, env) {

@@ -4,4 +4,5 @@
     <files-path name="build_outputs" path="build_outputs/" />
     <files-path name="logs" path="logs/" />
     <cache-path name="shared_cache" path="exports/" />
+    <cache-path name="camera_cache" path="camera/" />
 </paths>

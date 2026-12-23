@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.1.1-stable",
-  "latestVersionCode": 1111,
+  "latestVersion": "2.2.0-stable",
+  "latestVersionCode": 1120,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.1.1-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.0-debug.apk",
   "changelog": [
-    "Fixed microphone auto-back crash: added Android 11+ <queries> for RecognitionService, deferred SpeechRecognizer creation until RECORD_AUDIO is granted, added System Voice Input fallback",
-    "Updated built-in Cloudflare Free AI Relay to gemini-3.5-flash-lite (fixing HTTP 404 on gemini-2.5-flash) with async TiDB quota writes",
-    "Includes all v2.1.0 features: Termux-style terminal + stdin, Light/Dark/OLED syntax highlighting, Ask AI folder connection, real PHP/Node/C++/APK pipelines"
+    "Redesigned AI message box with rounded pill composer, @ project file mentions, / quick actions, inline Model Picker, Turbo/Fast/Agent mode selector, Mic, and Stop/Send/Voice morphing CTA",
+    "Fixed Camera & Upload Photos crashes: runtime CAMERA permission check, Android Photo Picker (PickVisualMedia) with fallback, and OOM-proof 2-pass bitmap downsampling for ≤4 GB RAM phones",
+    "Faster AI replies: default Gemini 3.5 Flash Lite everywhere, 30s edge auth cache in Cloudflare Worker, and Turbo lean-context mode"
   ]
 }

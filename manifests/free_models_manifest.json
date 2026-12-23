@@ -3,13 +3,13 @@
   "updatedAt": "2026-12-22",
   "models": [
     {
-      "id": "gemini-2.5-flash",
-      "name": "Gemini 2.5 Flash",
+      "id": "gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
       "provider": "Google Gemini",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      "tier": "FREE_KEY_REQUIRED",
-      "badge": "Fast • Multimodal",
-      "description": "Fast completions, UI analysis, and code generation with Google free-tier API key.",
+      "tier": "FREE_RELAY_READY",
+      "badge": "Turbo • Multimodal",
+      "description": "Ultra-fast default model powered by Donzyx Free Relay (100k tokens/day per account).",
       "contextWindow": 1000000,
       "supportsTools": true
     },

@@ -11,8 +11,10 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,10 +36,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -49,14 +54,20 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -155,40 +166,67 @@ fun AiChatScreen(
     var errorBanner by remember { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var chatMode by remember { mutableStateOf("Turbo") } // "Turbo" | "Fast" | "Agent"
+    var showModeMenu by remember { mutableStateOf(false) }
+    var activeChatJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val pendingImages = remember { mutableStateListOf<ImageAttachment>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val projectFiles = remember(activeProject) {
+        activeProject?.let { AiAgentOrchestrator.buildTreeSummary(File(it.rootPath), 20) }.orEmpty()
+    }
 
     LaunchedEffect(Unit) {
         freeModels = container.manifestRepo.loadFreeModels().models
         localModels = container.manifestRepo.loadLocalModels().models
     }
 
+    // OOM-safe 2-pass bitmap decoding (handles 12MP-108MP photos on <=4GB RAM devices!)
     fun attachFromUri(uri: Uri, label: String) {
         scope.launch {
             val encoded = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { ins ->
-                        val bmp = BitmapFactory.decodeStream(ins) ?: return@runCatching null
-                        val scaled = if (bmp.width > 1280) {
-                            val ratio = 1280f / bmp.width
-                            android.graphics.Bitmap.createScaledBitmap(bmp, 1280, (bmp.height * ratio).toInt(), true)
-                        } else bmp
-                        val out = ByteArrayOutputStream()
-                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, out)
-                        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    var sample = 1
+                    val maxDim = 1024
+                    while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                        sample *= 2
                     }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                    }
+                    val decoded = context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    } ?: return@runCatching null
+                    val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                        val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                        val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                        val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                        android.graphics.Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    } else decoded
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 76, out)
+                    scaled.recycle()
+                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 }.getOrNull()
             }
             if (encoded != null) {
                 pendingImages.add(ImageAttachment("image/jpeg", encoded, label))
                 onToast("Attached image ($label)", false)
             } else {
-                onToast("Could not decode image", true)
+                onToast("Could not decode image — try a smaller screenshot or photo", true)
             }
         }
     }
 
-    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val legacyPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) attachFromUri(uri, "gallery")
+    }
+    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) attachFromUri(uri, "gallery")
     }
     val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -196,9 +234,48 @@ fun AiChatScreen(
         if (ok && uri != null) attachFromUri(uri, "camera")
     }
 
+    fun launchCameraInternal() {
+        runCatching {
+            val photoDir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(photoDir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+            pendingCameraUri = uri
+            takePhotoLauncher.launch(uri)
+        }.onFailure { err ->
+            onToast("Camera unavailable: ${err.message ?: "no camera app"}", true)
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            launchCameraInternal()
+        } else {
+            onToast("Camera permission required to take photos. Enable it in App Settings.", true)
+        }
+    }
+
+    fun openCameraSafe() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCameraInternal()
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun openGallerySafe() {
+        val ok = runCatching {
+            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.isSuccess
+        if (!ok) {
+            runCatching { legacyPickLauncher.launch("image/*") }
+                .onFailure { onToast("No photo picker available on this device", true) }
+        }
+    }
+
     fun sendMessage() {
         val text = prompt.trim()
-        if (text.isEmpty() || sending) return
+        if ((text.isEmpty() && pendingImages.isEmpty()) || sending) return
+        val effectiveText = text.ifEmpty { "Describe and analyze the attached image." }
         val imagesSnapshot = pendingImages.toList()
         prompt = ""
         pendingImages.clear()
@@ -206,9 +283,10 @@ fun AiChatScreen(
         sending = true
         streamingText = ""
 
-        scope.launch {
+        activeChatJob?.cancel()
+        activeChatJob = scope.launch {
             container.database.chatDao().upsertMessage(
-                ChatMessageEntity(UUID.randomUUID().toString(), threadId, "user", text)
+                ChatMessageEntity(UUID.randomUUID().toString(), threadId, "user", effectiveText)
             )
             val relayUrl = container.keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL)?.trim()
                 ?.takeIf { it.isNotBlank() }
@@ -233,7 +311,6 @@ fun AiChatScreen(
                 relayUrl.isNotBlank() -> {
                     endpoint = relayUrl
                     protocol = "OPENAI_COMPAT"
-                    // Send logged-in user's Supabase JWT so the Cloudflare relay enforces 100k tokens/day per user
                     apiKey = container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
                 }
                 else -> {
@@ -245,15 +322,24 @@ fun AiChatScreen(
             }
 
             val projectRoot = activeProject?.let { File(it.rootPath) }
-            val systemPrompt = withContext(Dispatchers.IO) {
-                AiAgentOrchestrator.buildChatContextPrompt(
-                    projectName = activeProject?.name,
-                    stack = activeProject?.stack,
-                    projectRoot = projectRoot,
-                    entryFile = activeProject?.entryFile
-                )
+            val systemPrompt = when (chatMode) {
+                "Turbo" -> "You are Donzyx AI inside a mobile IDE. Give fast, accurate, concise answers. Active project: ${activeProject?.name ?: "none"} (${activeProject?.stack ?: "general"})."
+                "Fast" -> "You are Donzyx AI connected to project \"${activeProject?.name ?: "none"}\" (${activeProject?.stack ?: "general"}). Files: ${projectFiles.take(15).joinToString(", ")}. Be concise and practical."
+                else -> withContext(Dispatchers.IO) {
+                    AiAgentOrchestrator.buildChatContextPrompt(
+                        projectName = activeProject?.name,
+                        stack = activeProject?.stack,
+                        projectRoot = projectRoot,
+                        entryFile = activeProject?.entryFile
+                    )
+                }
             }
-            val history = messages.takeLast(10).map { it.role to it.content } + ("user" to text)
+            val historyLimit = when (chatMode) {
+                "Turbo" -> 4
+                "Fast" -> 6
+                else -> 10
+            }
+            val history = messages.takeLast(historyLimit).map { it.role to it.content } + ("user" to effectiveText)
             val res = container.aiRouter.sendChat(
                 config = AiRequestConfig(
                     endpoint = endpoint,
@@ -271,7 +357,7 @@ fun AiChatScreen(
                 val rawReply = reply.content.ifBlank { streamingText }
                 val toolNotes = mutableListOf<String>()
                 var pendingDiffCount = 0
-                if (activeProject != null && projectRoot != null) {
+                if (activeProject != null && projectRoot != null && chatMode == "Agent") {
                     val calls = AiAgentOrchestrator.parseToolCalls(rawReply)
                     calls.forEach { call ->
                         when (call.tool) {
@@ -336,7 +422,9 @@ fun AiChatScreen(
                 }
                 streamingText = ""
             }.onFailure { err ->
-                errorBanner = err.message ?: "Request failed"
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    errorBanner = err.message ?: "Request failed"
+                }
                 streamingText = ""
             }
         }
@@ -533,31 +621,190 @@ fun AiChatScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(onClick = { showAttachSheet = true }) {
-                Icon(Icons.Rounded.Add, contentDescription = "Attach", tint = c.textPrimary)
+        // Live @ file mentions and / quick action suggestions
+        val showMentions = prompt.endsWith("@") || (prompt.contains("@") && prompt.substringAfterLast('@').none { it.isWhitespace() })
+        val showActions = prompt.startsWith("/") && !prompt.contains(' ')
+        if (showMentions && projectFiles.isNotEmpty()) {
+            val query = prompt.substringAfterLast('@').lowercase()
+            val matches = projectFiles.filter { query.isEmpty() || it.lowercase().contains(query) }.take(6)
+            if (matches.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    matches.forEach { file ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surfaceElevated,
+                            border = BorderStroke(1.dp, c.border),
+                            modifier = Modifier.clickable {
+                                prompt = prompt.substringBeforeLast('@') + "@$file "
+                            }
+                        ) {
+                            Text("@$file", style = MaterialTheme.typography.labelSmall, color = c.info, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
+                    }
+                }
             }
-            DonzyxTextField(
-                value = prompt,
-                onValueChange = { prompt = it },
-                label = "Ask Donzyx AI",
-                placeholder = "Type your coding request...",
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { onNavigate(Routes.VOICE_MODE) }) {
-                Icon(Icons.Rounded.Mic, contentDescription = "Voice Mode", tint = c.textSecondary)
-            }
-            Surface(
-                shape = CircleShape,
-                color = c.accent,
-                modifier = Modifier.size(44.dp).clickable { sendMessage() }
+        } else if (showActions) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(20.dp))
+                listOf("/explain ", "/fix ", "/run ", "/build ", "/diff ").forEach { act ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.surfaceElevated,
+                        border = BorderStroke(1.dp, c.border),
+                        modifier = Modifier.clickable { prompt = act }
+                    ) {
+                        Text(act.trim(), style = MaterialTheme.typography.labelSmall, color = c.accent, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
+                }
+            }
+        }
+
+        // Sleek rounded AI message box matching reference layout
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = if (c.isDark) Color(0xFF13151B) else c.surface,
+            border = BorderStroke(1.dp, if (c.isDark) Color(0xFF282C38) else c.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (prompt.isEmpty()) {
+                        Text(
+                            "Ask anything, @ to mention, / for actions",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.textMuted
+                        )
+                    }
+                    BasicTextField(
+                        value = prompt,
+                        onValueChange = { prompt = it },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.textPrimary),
+                        cursorBrush = Brush.linearGradient(listOf(c.accent, c.info)),
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Bottom composer toolbar: + | Model v   ...   Shield Mode v | Mic | (Send / Voice / Stop)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left: + Attach and Model Picker pill
+                    IconButton(
+                        onClick = { showAttachSheet = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Attach", tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showModelSheet = true }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.info, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = settings.activeModelName.take(18),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.textPrimary,
+                            maxLines = 1
+                        )
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Select Model", tint = c.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    // Right: Mode selector (Turbo / Fast / Agent), Mic, Primary Circle Button
+                    Box {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showModeMenu = true }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                            Text(chatMode, style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Select Mode", tint = c.textSecondary, modifier = Modifier.size(14.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showModeMenu,
+                            onDismissRequest = { showModeMenu = false },
+                            containerColor = c.surfaceElevated
+                        ) {
+                            listOf(
+                                "Turbo" to "Fastest direct answers (~1s)",
+                                "Fast" to "Project file names + concise replies",
+                                "Agent" to "Full folder context + tool edits"
+                            ).forEach { (m, desc) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(m, style = MaterialTheme.typography.labelLarge, color = if (chatMode == m) c.accent else c.textPrimary)
+                                            Text(desc, style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                                        }
+                                    },
+                                    onClick = { chatMode = m; showModeMenu = false }
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { onNavigate(Routes.VOICE_MODE) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = "Voice Mode", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+
+                    val hasContent = prompt.isNotBlank() || pendingImages.isNotEmpty()
+                    val circleBg = if (c.isDark) Color.White else c.textPrimary
+                    val circleFg = if (c.isDark) Color(0xFF0A0E17) else Color.White
+                    Surface(
+                        shape = CircleShape,
+                        color = if (sending) c.error else circleBg,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clickable {
+                                when {
+                                    sending -> {
+                                        activeChatJob?.cancel()
+                                        sending = false
+                                        streamingText = ""
+                                    }
+                                    hasContent -> sendMessage()
+                                    else -> onNavigate(Routes.VOICE_MODE)
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Crossfade(targetState = if (sending) 2 else if (hasContent) 1 else 0, label = "composer_cta") { state ->
+                                when (state) {
+                                    2 -> Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    1 -> Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send", tint = circleFg, modifier = Modifier.size(18.dp))
+                                    else -> Icon(Icons.Rounded.GraphicEq, contentDescription = "Voice", tint = circleFg, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -586,16 +833,8 @@ fun AiChatScreen(
                                 onClick = {
                                     showAttachSheet = false
                                     when (title) {
-                                        "Take Photo" -> {
-                                            runCatching {
-                                                val photoDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                                                val photoFile = File(photoDir, "capture_${System.currentTimeMillis()}.jpg")
-                                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
-                                                pendingCameraUri = uri
-                                                takePhotoLauncher.launch(uri)
-                                            }.onFailure { onToast("Camera unavailable: ${it.message}", true) }
-                                        }
-                                        "Upload Images" -> pickImageLauncher.launch("image/*")
+                                        "Take Photo" -> openCameraSafe()
+                                        "Upload Images" -> openGallerySafe()
                                         "Voice Coding" -> onNavigate(Routes.VOICE_MODE)
                                         "Project File", "Attach File" -> onNavigate(Routes.explorer("active"))
                                         "MCP Tools" -> onNavigate(Routes.MCP_SERVERS)
