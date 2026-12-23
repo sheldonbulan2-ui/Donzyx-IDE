@@ -58,6 +58,7 @@ class AppContainer(val context: Context) {
     )
     val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
+    val pendingAiPrompt = MutableStateFlow<String?>(null)
 
     // Process-lifetime Linux installation state so navigating to View Logs never resets progress
     private val _installState = MutableStateFlow(

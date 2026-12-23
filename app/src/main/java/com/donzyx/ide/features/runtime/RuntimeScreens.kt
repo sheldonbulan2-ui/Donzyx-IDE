@@ -8,11 +8,17 @@ import android.net.Uri
 import android.provider.Settings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +58,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -72,12 +80,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -100,21 +119,22 @@ import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
 import com.donzyx.ide.engine.builders.WorkflowRunSummary
 import com.donzyx.ide.engine.proot.PRootRuntime
+import com.donzyx.ide.engine.terminal.TerminalLine
 import com.donzyx.ide.engine.terminal.TerminalLineKind
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.launch
 import java.io.File
 
-// Dedicated Termux high-contrast colors (legible regardless of Light/Dark/OLED app theme)
+// Pure jet-black Termux high-contrast palette (matches screenshot on Light/Dark/OLED themes)
 private object TermuxColors {
-    val Bg = Color(0xFF0A0E17)
-    val Output = Color(0xFFE5E7EB)
-    val Prompt = Color(0xFF4ADE80)
+    val Bg = Color(0xFF000000)
+    val Output = Color(0xFFFFFFFF)
+    val Prompt = Color(0xFF22C55E)
     val Error = Color(0xFFF87171)
     val Warning = Color(0xFFFBBF24)
     val Info = Color(0xFF38BDF8)
-    val Success = Color(0xFF34D399)
+    val Success = Color(0xFF22C55E)
 }
 
 private fun termuxColorFor(kind: TerminalLineKind): Color = when (kind) {
@@ -124,6 +144,201 @@ private fun termuxColorFor(kind: TerminalLineKind): Color = when (kind) {
     TerminalLineKind.INFO -> TermuxColors.Info
     TerminalLineKind.SUCCESS -> TermuxColors.Success
     TerminalLineKind.OUTPUT -> TermuxColors.Output
+}
+
+private fun formatTermuxLine(line: TerminalLine): AnnotatedString {
+    if (line.kind == TerminalLineKind.PROMPT && line.text.startsWith("$ ")) {
+        val rest = line.text.removePrefix("$ ")
+        val parts = rest.split(" ", limit = 2)
+        val cmdWord = parts.getOrElse(0) { "" }
+        val args = parts.getOrElse(1) { "" }
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = TermuxColors.Prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
+            withStyle(SpanStyle(color = if (cmdWord in setOf("python3", "python", "g++", "gcc", "clang++", "cmake", "make", "node", "php", "git")) Color(0xFF4ADE80) else TermuxColors.Output, fontWeight = FontWeight.SemiBold)) {
+                append(cmdWord)
+            }
+            if (args.isNotEmpty()) {
+                withStyle(SpanStyle(color = TermuxColors.Output)) { append(" $args") }
+            }
+        }
+    }
+    return buildAnnotatedString {
+        withStyle(SpanStyle(color = termuxColorFor(line.kind))) { append(line.text) }
+    }
+}
+
+@Composable
+private fun TermuxViewport(
+    lines: List<TerminalLine>,
+    running: Boolean,
+    runningLabel: String,
+    hasError: Boolean,
+    fontSizeSp: Float,
+    input: String,
+    onInputChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onAskAi: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val cursorTransition = rememberInfiniteTransition(label = "termCursor")
+    val cursorAlpha by cursorTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.05f,
+        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+        label = "cursorAlpha"
+    )
+
+    LaunchedEffect(lines.size, running) {
+        val targetIdx = lines.size // scroll to live prompt / loading row
+        listState.animateScrollToItem(targetIdx)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = TermuxColors.Bg,
+        border = BorderStroke(1.dp, Color(0xFF1F2937))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    focusRequester.requestFocus()
+                    keyboard?.show()
+                }
+        ) {
+            // Hidden inline keyboard sink so typing goes directly into the live `$ █` prompt inside the terminal
+            BasicTextField(
+                value = input,
+                onValueChange = { next ->
+                    if (next.contains('\n')) {
+                        onInputChange(next.replace("\n", ""))
+                        onSubmit()
+                    } else {
+                        onInputChange(next)
+                    }
+                },
+                singleLine = false,
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }, onDone = { onSubmit() }),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(1.dp)
+                    .alpha(0.01f)
+                    .focusRequester(focusRequester)
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(bottom = 52.dp)
+            ) {
+                items(lines, key = { it.id }) { line ->
+                    Text(
+                        text = formatTermuxLine(line),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp + 5f).sp,
+                        modifier = Modifier.padding(vertical = 1.dp)
+                    )
+                }
+
+                // Live loading row while real compiler / interpreter runs
+                if (running) {
+                    item(key = "__loading__") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = TermuxColors.Prompt
+                            )
+                            Text(
+                                text = runningLabel.ifBlank { "Running..." },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = fontSizeSp.sp,
+                                color = TermuxColors.Info
+                            )
+                        }
+                    }
+                }
+
+                // Inline live `$ █` prompt (or stdin input prompt while running)
+                item(key = "__live_prompt__") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 10.dp)
+                    ) {
+                        Text(
+                            text = if (running) "> " else "$ ",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = fontSizeSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (running) TermuxColors.Info else TermuxColors.Prompt
+                        )
+                        if (input.isNotEmpty()) {
+                            Text(
+                                text = input,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = fontSizeSp.sp,
+                                color = TermuxColors.Output
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 1.dp)
+                                .width(8.dp)
+                                .height((fontSizeSp + 3f).dp)
+                                .alpha(cursorAlpha)
+                                .background(TermuxColors.Output)
+                        )
+                    }
+                }
+            }
+
+            // Side-docked Ask AI button (highlights Fix Error on non-zero exit code)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (hasError) Color(0xFF450A0A) else Color(0xFF111827),
+                border = BorderStroke(1.dp, if (hasError) TermuxColors.Error else Color(0xFF374151)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .clickable(onClick = onAskAi)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = "Ask AI",
+                        tint = if (hasError) TermuxColors.Error else Color(0xFF38BDF8),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (hasError) "Ask AI • Fix" else "Ask AI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasError) TermuxColors.Error else Color(0xFFE5E7EB)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -786,23 +1001,21 @@ fun StackConsoleScreen(
                 )
             }
         }
-        DonzyxCard(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.md),
-            backgroundColor = TermuxColors.Bg,
-            contentPadding = PaddingValues(DonzyxSpacing.md)
-        ) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                items(tab?.lines.orEmpty(), key = { it.id }) { line ->
-                    Text(
-                        line.text,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = termuxColorFor(line.kind),
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    )
-                }
-            }
-        }
+        TermuxViewport(
+            lines = tab?.lines.orEmpty(),
+            running = tab?.running == true,
+            runningLabel = tab?.runningStatusLabel?.ifBlank { if (mode == "PYTHON") "Running Python..." else "Compiling C++..." } ?: "",
+            hasError = tab?.lastExitCode != null && tab.lastExitCode != 0,
+            fontSizeSp = 12.5f,
+            input = inputText,
+            onInputChange = { inputText = it },
+            onSubmit = ::submitInput,
+            onAskAi = {
+                container.pendingAiPrompt.value = container.terminalManager.buildAiErrorContext(tabId)
+                onAskAi()
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.md)
+        )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -827,33 +1040,20 @@ fun StackConsoleScreen(
                     border = BorderStroke(1.dp, c.error),
                     modifier = Modifier.clickable { container.terminalManager.cancelRunning(tabId) }
                 ) {
-                    Text("Ctrl+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    Text("CTRL+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            DonzyxTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                label = if (tab?.running == true) "stdin input" else "$ command",
-                placeholder = if (tab?.running == true) "Send input to running process..." else "Run shell command...",
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submitInput() }),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = ::submitInput, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = c.accent)
             }
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
                 DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
                 DonzyxButton(
-                    text = if (mode == "PYTHON") "Run ${activeSourceFile.substringAfterLast('/')}" else "Compile & Run",
+                    text = when {
+                        tab?.running == true -> if (mode == "PYTHON") "Running..." else "Compiling..."
+                        mode == "PYTHON" -> "Run ${activeSourceFile.substringAfterLast('/')}"
+                        else -> "Compile & Run"
+                    },
+                    loading = tab?.running == true,
                     leadingIcon = Icons.Rounded.PlayArrow,
                     enabled = tab?.running != true,
                     onClick = ::runPrimary,
@@ -904,7 +1104,7 @@ fun TerminalScreen(
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "${activeTab.distroName}:${activeTab.displayPath}",
-            subtitle = if (activeTab.running) "running • stdin ready" else "Termux shell • ${activeTab.title}",
+            subtitle = if (activeTab.running) "${activeTab.runningStatusLabel.ifBlank { "Running..." }} • stdin ready" else "Termux shell • ${activeTab.title}",
             actions = {
                 IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.ZoomOut, contentDescription = "Smaller text", tint = c.textSecondary, modifier = Modifier.size(18.dp))
@@ -974,35 +1174,32 @@ fun TerminalScreen(
             )
         }
 
-        // Authentic high-contrast Termux terminal viewport
-        DonzyxCard(
+        // Pure jet-black Termux terminal viewport with inline blinking `$ █` prompt, loading spinner & side Ask AI button
+        TermuxViewport(
+            lines = activeTab.lines,
+            running = activeTab.running,
+            runningLabel = activeTab.runningStatusLabel,
+            hasError = activeTab.lastExitCode != null && activeTab.lastExitCode != 0,
+            fontSizeSp = fontSizeSp,
+            input = input,
+            onInputChange = { input = it },
+            onSubmit = ::submitCommand,
+            onAskAi = {
+                container.pendingAiPrompt.value = container.terminalManager.buildAiErrorContext(activeTab.id)
+                onAskAi()
+            },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = DonzyxSpacing.md),
-            backgroundColor = TermuxColors.Bg,
-            contentPadding = PaddingValues(DonzyxSpacing.md)
-        ) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                items(activeTab.lines, key = { it.id }) { line ->
-                    Text(
-                        text = line.text,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = fontSizeSp.sp,
-                        lineHeight = (fontSizeSp + 4f).sp,
-                        color = termuxColorFor(line.kind),
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    )
-                }
-            }
-        }
+                .padding(horizontal = DonzyxSpacing.md)
+        )
 
         // Authentic Termux Extra-Keys Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+                .padding(horizontal = DonzyxSpacing.md, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
@@ -1048,37 +1245,6 @@ fun TerminalScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                     )
                 }
-            }
-            if (activeTab.id == "errors") {
-                Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.xs),
-                    color = c.accentSoft,
-                    border = BorderStroke(1.dp, c.accent),
-                    modifier = Modifier.clickable { onAskAi() }
-                ) {
-                    Text("Explain w/ AI", style = MaterialTheme.typography.labelSmall, color = c.accent, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = DonzyxSpacing.md, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            DonzyxTextField(
-                value = input,
-                onValueChange = { input = it },
-                label = if (activeTab.running) "stdin" else "$ ${activeTab.displayPath}",
-                placeholder = if (activeTab.running) "Send input..." else "Type command (cd, python3, g++, ls...)",
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { submitCommand() }),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = ::submitCommand, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Execute", tint = c.accent)
             }
         }
 

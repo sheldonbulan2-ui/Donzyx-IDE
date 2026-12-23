@@ -32,6 +32,8 @@ data class TerminalTab(
     val lines: List<TerminalLine>,
     val history: List<String> = emptyList(),
     val running: Boolean = false,
+    val runningStatusLabel: String = "",
+    val lastCommand: String = "",
     val lastExitCode: Int? = null,
     val phantomKilled: Boolean = false,
     val usingPRoot: Boolean = false,
@@ -179,15 +181,13 @@ class PtySessionManager(
             updateTab(tabId) { it.copy(workingDir = overrideDir.absolutePath, displayPath = formatDisplayPath(overrideDir)) }
         }
 
-        val promptLabel = if (usePRoot) {
-            "donzyx@$verifiedDistro:${formatDisplayPath(hostCwd)}$"
-        } else {
-            "android:${formatDisplayPath(hostCwd)}$"
-        }
-        appendLine(tabId, "$promptLabel $command", TerminalLineKind.PROMPT)
+        appendLine(tabId, "$ $command", TerminalLineKind.PROMPT)
+        val statusLabel = detectStatusLabel(command)
         updateTab(tabId) {
             it.copy(
                 running = true,
+                runningStatusLabel = statusLabel,
+                lastCommand = command,
                 usingPRoot = usePRoot,
                 distroName = verifiedDistro ?: "android-sh"
             )
@@ -201,8 +201,8 @@ class PtySessionManager(
         """.trimIndent()
 
         val exitCode = try {
-            val pb = if (usePRoot && verifiedDistro != null) {
-                activeDistroId = verifiedDistro
+            val pb = if (usePRoot) {
+                activeDistroId = verifiedDistro!!
                 val guestDir = hostToGuestDir(hostCwd)
                 prootRuntime!!.buildPRootProcess(verifiedDistro, wrappedCmd, guestDir)
             } else {
@@ -278,7 +278,18 @@ class PtySessionManager(
             activeProcesses.remove(tabId)
         }
 
-        if (exitCode == 127) {
+        val isCompile = isCompileCommand(command)
+        val isRun = isRunCommand(command)
+        if (exitCode == 0) {
+            when {
+                isCompile && isRun -> {
+                    appendLine(tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
+                    appendLine(tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
+                }
+                isCompile -> appendLine(tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
+                isRun -> appendLine(tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
+            }
+        } else if (exitCode == 127) {
             if (!usePRoot) {
                 appendLine(
                     tabId,
@@ -315,16 +326,57 @@ class PtySessionManager(
                 "Process killed (exit 137 / SIGKILL). On Android 12+, disable Phantom Process Killer or close background apps.",
                 TerminalLineKind.ERROR
             )
+        } else if (exitCode != -1) {
+            if (isCompile) {
+                appendLine(tabId, "Compilation / execution failed (exit $exitCode).", TerminalLineKind.ERROR)
+            } else if (isRun) {
+                appendLine(tabId, "Program exited with error (exit $exitCode).", TerminalLineKind.ERROR)
+            }
         }
 
         updateTab(tabId) {
             it.copy(
                 running = false,
+                runningStatusLabel = "",
                 lastExitCode = exitCode,
                 phantomKilled = exitCode == 137
             )
         }
         exitCode
+    }
+
+    fun buildAiErrorContext(tabId: String): String {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return "Help me with this terminal command."
+        val recent = tab.lines.takeLast(35).joinToString("\n") { it.text }
+        val ec = tab.lastExitCode
+        val cmd = tab.lastCommand.ifBlank { "(latest command)" }
+        return if (ec != null && ec != 0) {
+            "Fix this terminal error (exit code $ec) after running `$cmd`:\n\n```\n$recent\n```\nExplain the exact cause and provide the fixed code/command."
+        } else {
+            "Explain or help me improve this terminal session (`$cmd`):\n\n```\n$recent\n```"
+        }
+    }
+
+    private fun isCompileCommand(cmd: String): Boolean {
+        val l = cmd.lowercase()
+        return l.contains("g++") || l.contains("gcc") || l.contains("clang++") || l.contains("cmake --build") || l.contains("make ")
+    }
+
+    private fun isRunCommand(cmd: String): Boolean {
+        val l = cmd.lowercase()
+        return l.contains("python3 ") || l.contains("python ") || l.contains("./build/") || l.contains("./main") || l.contains("./app") || l.contains("node ")
+    }
+
+    private fun detectStatusLabel(cmd: String): String {
+        val l = cmd.lowercase()
+        return when {
+            l.contains("apt-get") || l.contains("apk add") -> "Installing packages..."
+            l.contains("g++") || l.contains("gcc") || l.contains("clang++") || l.contains("cmake") -> "Compiling C/C++..."
+            l.contains("python3") || l.contains("python ") -> "Running Python..."
+            l.contains("node ") || l.contains("php ") -> "Running script..."
+            l.contains("git ") -> "Running git..."
+            else -> "Running..."
+        }
     }
 
     private fun hostToGuestDir(hostDir: File): String {
@@ -363,10 +415,20 @@ class PtySessionManager(
 
     private fun classifyLine(line: String): TerminalLineKind = when {
         line.contains("Traceback (most recent call last)", true) -> TerminalLineKind.ERROR
-        line.contains("SyntaxError", true) || line.contains("Error:", true) || line.contains("fatal:", true) -> TerminalLineKind.ERROR
-        line.contains("not found", true) || line.contains("inaccessible", true) -> TerminalLineKind.ERROR
+        line.contains("SyntaxError", true) || line.contains("IndentationError", true) ||
+            line.contains("NameError", true) || line.contains("TypeError", true) ||
+            line.contains("ValueError", true) || line.contains("ZeroDivisionError", true) ||
+            line.contains("ModuleNotFoundError", true) || line.contains("ImportError", true) -> TerminalLineKind.ERROR
+        line.contains("fatal error:", true) || line.contains("error:", true) ||
+            line.contains("undefined reference", true) || line.contains("collect2:", true) ||
+            line.contains("ld returned", true) || line.contains("Segmentation fault", true) ||
+            line.contains("failed (exit", true) || line.contains("exited with error", true) ||
+            line.contains("fatal:", true) -> TerminalLineKind.ERROR
+        line.contains("not found", true) || line.contains("inaccessible", true) ||
+            line.contains("No such file or directory", true) -> TerminalLineKind.ERROR
         line.contains("warning:", true) || line.contains("warn", true) -> TerminalLineKind.WARNING
-        line.contains("[SUCCESS]", true) -> TerminalLineKind.SUCCESS
+        line.contains("[SUCCESS]", true) || line.contains("Compilation successful", true) ||
+            line.contains("Program executed successfully", true) -> TerminalLineKind.SUCCESS
         else -> TerminalLineKind.OUTPUT
     }
 

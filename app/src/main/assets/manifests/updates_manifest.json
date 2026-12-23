@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.3.0-stable",
-  "latestVersionCode": 1122,
+  "latestVersion": "2.4.0-stable",
+  "latestVersionCode": 1123,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.3.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.4.0-debug.apk",
   "changelog": [
-    "Real Python & C++ compilers wired straight into the built-in Termux CMD terminal: Core Compiler Profile now always installs python3, pip, gcc, g++, and make (even on <=4 GB RAM devices), sets chmod 1777 /tmp + TMPDIR=/tmp, fixes symlink detection via Os.lstat + live command -v probe, runs the active edited file, and adds 1-tap install + Open in Full Terminal",
-    "Replaced blocking terminal useLines with non-blocking streaming reader so interactive Python input() and C++ std::cout prompts appear immediately",
-    "Removed remaining stubs across the app: real MCP JSON export & runtime checks, real custom SKILL.md write/delete, real project-scoped Git panel (Init/Status/Diff/Log/Add/Commit), real live OTA update comparison & download button, real Home Sync disk rescan, live Web Server logs card, real Web git init, and zero stale gemini-2.5-flash defaults"
+    "Redesigned jet-black Termux terminal viewport with inline live `$` prompt, blinking block cursor, syntax-colored commands, and zero bulky input box",
+    "Added real in-terminal loading spinner (`Compiling C/C++...` / `Running Python...`), exact error highlighting (`Traceback`, `g++ error:`, `undefined reference`, `ld returned`), and accurate exit status messages (`Compilation successful.`, `Program executed successfully.`)",
+    "Added side-docked `Ask AI` / `Ask AI • Fix` button inside both Terminal and Python/C++ Consoles that hands off the exact command, exit code, and last 35 lines of error output straight into AI Chat"
   ]
 }

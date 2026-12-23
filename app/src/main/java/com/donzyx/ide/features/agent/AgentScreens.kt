@@ -185,9 +185,17 @@ fun AiChatScreen(
         activeProject?.let { AiAgentOrchestrator.buildTreeSummary(File(it.rootPath), 20) }.orEmpty()
     }
 
+    val pendingAiPrompt by container.pendingAiPrompt.collectAsState()
     LaunchedEffect(Unit) {
         freeModels = container.manifestRepo.loadFreeModels().models
         localModels = container.manifestRepo.loadLocalModels().models
+    }
+    LaunchedEffect(pendingAiPrompt) {
+        val incoming = pendingAiPrompt
+        if (!incoming.isNullOrBlank()) {
+            prompt = incoming
+            container.pendingAiPrompt.value = null
+        }
     }
 
     // OOM-safe 2-pass bitmap decoding (handles 12MP-108MP photos on <=4GB RAM devices!)
