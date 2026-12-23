@@ -168,7 +168,13 @@ export default {
         name: "gemini",
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         key: env.GEMINI_API_KEY,
-        model: env.GEMINI_MODEL || "gemini-2.5-flash",
+        model: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      },
+      env.GEMINI_API_KEY && {
+        name: "gemini-fallback",
+        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        key: env.GEMINI_API_KEY,
+        model: "gemini-2.5-flash-lite",
       },
       env.GROQ_API_KEY && {
         name: "groq",
@@ -194,6 +200,7 @@ export default {
       "X-Quota-Remaining": String(Math.max(0, limit - usedSoFar)),
     };
 
+    let lastUpstreamError = "";
     for (const target of pool) {
       const upstreamBody = { ...payload, model: target.model };
       if (isStream) upstreamBody.stream_options = { include_usage: true };
@@ -207,7 +214,11 @@ export default {
         body: JSON.stringify(upstreamBody),
       });
 
-      if (!upstream.ok) continue;
+      if (!upstream.ok) {
+        const errBody = await upstream.text().catch(() => "");
+        lastUpstreamError = `${target.name}(${target.model}) HTTP ${upstream.status}: ${errBody.slice(0, 220)}`;
+        continue;
+      }
 
       if (!isStream) {
         const text = await upstream.text();
@@ -221,14 +232,15 @@ export default {
         } catch {
           consumed = promptEst + estimateTokensFromText(text);
         }
-        const updated = await addTokensInTidb(auth.token, consumed, env);
+        // Record quota asynchronously so response returns instantly!
+        ctx.waitUntil(addTokensInTidb(auth.token, consumed, env));
         return new Response(text, {
           status: upstream.status,
           headers: corsHeaders({
             "Content-Type": upstream.headers.get("Content-Type") || "application/json",
-            "X-Quota-Limit": String(updated?.limit ?? limit),
-            "X-Quota-Used": String(updated?.used ?? usedSoFar + consumed),
-            "X-Quota-Remaining": String(updated?.remaining ?? Math.max(0, limit - usedSoFar - consumed)),
+            "X-Quota-Limit": String(limit),
+            "X-Quota-Used": String(usedSoFar + consumed),
+            "X-Quota-Remaining": String(Math.max(0, limit - usedSoFar - consumed)),
           }),
         });
       }
@@ -267,6 +279,10 @@ export default {
       });
     }
 
-    return jsonResponse({ error: "All upstream providers failed or rate-limited. Try again shortly." }, 502, quotaHeaders);
+    return jsonResponse(
+      { error: lastUpstreamError || "All upstream providers failed or rate-limited. Try again shortly." },
+      502,
+      quotaHeaders
+    );
   },
 };

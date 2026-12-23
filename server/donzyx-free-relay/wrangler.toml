@@ -4,4 +4,4 @@ compatibility_date = "2026-01-01"
 
 [vars]
 AUTH_API_URL = "https://donzyx-ide-panel.vercel.app"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
