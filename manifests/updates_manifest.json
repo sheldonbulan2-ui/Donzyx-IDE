@@ -1,12 +1,12 @@
 {
-  "latestVersion": "1.4.9-stable",
-  "latestVersionCode": 1091,
+  "latestVersion": "2.0.0-stable",
+  "latestVersionCode": 1100,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.9-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.0.0-debug.apk",
   "changelog": [
-    "Pre-wired built-in Cloudflare Workers Free AI Relay (Gemini • 100,000 tokens/day per logged-in Supabase user) out of the box",
-    "AI Chat and Agent screens now automatically attach the user's Supabase JWT Bearer token for real per-user quota tracking",
-    "Includes all v1.4.8 upgrades: fast APT, ≤4 GB RAM Lite Profile, self-healing retry, View Logs persistence, spring UI, 6-digit anytime OTP & Forgot Password"
+    "Migrated 100% from Supabase to TiDB Cloud Serverless (PostgreSQL 17.0 compatible) via Vercel Serverless Auth API",
+    "Added exact existing-account detection (HTTP 409), 6-digit Email OTP anytime (signup/login/recovery), Forgot Password, and Google OAuth",
+    "Updated Cloudflare Free AI Relay (Gemini) to enforce persistent 100,000 tokens/day per user directly in TiDB Cloud"
   ]
 }

@@ -3,13 +3,5 @@ main = "worker.js"
 compatibility_date = "2026-01-01"
 
 [vars]
-SUPABASE_URL = "https://evipiujzeteulwrhefvg.supabase.co"
-SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Q9Zpa9C-zzlfPymDFmH9mw_p35no4DX"
+AUTH_API_URL = "https://donzyx-ide-panel.vercel.app"
 GEMINI_MODEL = "gemini-2.5-flash"
-
-# Optional persistent daily token quota storage (recommended):
-# Run: npx wrangler kv namespace create TOKEN_QUOTA
-# Then uncomment below and replace YOUR_KV_NAMESPACE_ID:
-# [[kv_namespaces]]
-# binding = "TOKEN_QUOTA"
-# id = "YOUR_KV_NAMESPACE_ID"

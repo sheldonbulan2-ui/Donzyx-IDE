@@ -1,24 +1,15 @@
 /**
  * Donzyx IDE Free AI Relay Proxy — Cloudflare Worker
- * Features:
- *   - Verifies Supabase user JWT (`GET /auth/v1/user`)
- *   - Enforces 100,000 tokens/day per logged-in user (UTC date key)
- *   - Uses Google Gemini (`GEMINI_API_KEY`) as primary free provider
- *   - Optional fallback pool (`GROQ_API_KEY`, `OPENROUTER_API_KEY`) if configured later
- *   - Persists quota in Cloudflare KV (`TOKEN_QUOTA`) when bound, with in-memory fallback
- *
- * Setup & Deploy:
- *   npx wrangler login
- *   npx wrangler kv namespace create TOKEN_QUOTA   # (optional but recommended; paste ID in wrangler.toml)
- *   npx wrangler secret put GEMINI_API_KEY
- *   npx wrangler deploy
+ * Backed by TiDB Cloud Auth & Quota API (`https://donzyx-ide-panel.vercel.app/api/auth/*`):
+ *   - Verifies user JWT via `GET /api/auth/me`
+ *   - Enforces persistent 100,000 tokens/day per user directly in TiDB Cloud
+ *   - Uses Google Gemini (`GEMINI_API_KEY`) as primary provider
+ *   - Optional fallback pool (`GROQ_API_KEY`, `OPENROUTER_API_KEY`)
  */
 
 const DAILY_TOKEN_LIMIT = 100_000;
 const MAX_REQ_PER_MIN = 20;
-
 const IP_RATE_LIMIT = new Map();
-const MEMORY_QUOTA = new Map();
 
 function corsHeaders(extra = {}) {
   return {
@@ -35,32 +26,6 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
     status,
     headers: corsHeaders({ "Content-Type": "application/json", ...extraHeaders }),
   });
-}
-
-function todayUtcKey(userId) {
-  const day = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  return `quota:${userId}:${day}`;
-}
-
-async function getUsedTokens(env, key) {
-  if (env.TOKEN_QUOTA) {
-    const raw = await env.TOKEN_QUOTA.get(key);
-    return raw ? Math.max(0, parseInt(raw, 10) || 0) : 0;
-  }
-  return MEMORY_QUOTA.get(key) || 0;
-}
-
-async function addUsedTokens(env, key, delta) {
-  if (!delta || delta <= 0) return;
-  const current = await getUsedTokens(env, key);
-  const next = current + Math.ceil(delta);
-  if (env.TOKEN_QUOTA) {
-    // Expire automatically after 48 hours
-    await env.TOKEN_QUOTA.put(key, String(next), { expirationTtl: 172800 });
-  } else {
-    MEMORY_QUOTA.set(key, next);
-  }
-  return next;
 }
 
 function estimateTokensFromText(text) {
@@ -84,34 +49,53 @@ function estimatePromptTokens(messages) {
   return total;
 }
 
-async function verifySupabaseUser(authHeader, env) {
+function authApiBase(env) {
+  return (env.AUTH_API_URL || "https://donzyx-ide-panel.vercel.app").replace(/\/+$/, "");
+}
+
+async function verifyUserAndQuota(authHeader, env) {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return { error: "Missing Authorization Bearer token. Please sign in to Donzyx IDE.", status: 401 };
   }
   const token = authHeader.slice(7).trim();
-  if (!token) {
-    return { error: "Empty access token.", status: 401 };
-  }
+  if (!token) return { error: "Empty access token.", status: 401 };
 
-  const supabaseUrl = (env.SUPABASE_URL || "https://evipiujzeteulwrhefvg.supabase.co").replace(/\/+$/, "");
-  const apiKey = env.SUPABASE_PUBLISHABLE_KEY || "sb_publishable_Q9Zpa9C-zzlfPymDFmH9mw_p35no4DX";
-
-  const resp = await fetch(`${supabaseUrl}/auth/v1/user`, {
+  const resp = await fetch(`${authApiBase(env)}/api/auth/me`, {
     method: "GET",
-    headers: {
-      apikey: apiKey,
-      Authorization: `Bearer ${token}`,
-    },
+    headers: { Authorization: `Bearer ${token}` },
   });
-
   if (!resp.ok) {
     return { error: "Invalid or expired login session. Please sign in again.", status: 401 };
   }
-  const user = await resp.json();
-  if (!user?.id) {
+  const data = await resp.json();
+  if (!data?.user?.id) {
     return { error: "Unable to resolve user identity.", status: 401 };
   }
-  return { userId: user.id, email: user.email || "" };
+  return {
+    token,
+    userId: data.user.id,
+    email: data.user.email || "",
+    quota: data.quota || { limit: DAILY_TOKEN_LIMIT, used: 0, remaining: DAILY_TOKEN_LIMIT },
+  };
+}
+
+async function addTokensInTidb(token, tokens, env) {
+  if (!tokens || tokens <= 0) return null;
+  try {
+    const resp = await fetch(`${authApiBase(env)}/api/auth/quota-add`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ tokens: Math.ceil(tokens) }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data?.quota || null;
+  } catch {
+    return null;
+  }
 }
 
 export default {
@@ -127,7 +111,7 @@ export default {
         service: "donzyx-free-relay",
         provider: env.GEMINI_API_KEY ? "gemini" : "unconfigured",
         dailyTokenLimit: DAILY_TOKEN_LIMIT,
-        quotaPersistence: env.TOKEN_QUOTA ? "cloudflare-kv" : "memory-only",
+        quotaPersistence: "tidb-cloud-postgres",
       });
     }
 
@@ -135,7 +119,6 @@ export default {
       return jsonResponse({ error: "Method Not Allowed" }, 405);
     }
 
-    // 1. Lightweight per-IP burst rate limit
     const ip = request.headers.get("CF-Connecting-IP") || "anon";
     const now = Date.now();
     const bucket = (IP_RATE_LIMIT.get(ip) || []).filter((ts) => now - ts < 60_000);
@@ -145,35 +128,25 @@ export default {
     bucket.push(now);
     IP_RATE_LIMIT.set(ip, bucket);
 
-    // 2. Verify logged-in Supabase user
-    const auth = await verifySupabaseUser(request.headers.get("Authorization"), env);
-    if (auth.error) {
-      return jsonResponse({ error: auth.error }, auth.status);
-    }
+    const auth = await verifyUserAndQuota(request.headers.get("Authorization"), env);
+    if (auth.error) return jsonResponse({ error: auth.error }, auth.status);
 
-    const quotaKey = todayUtcKey(auth.userId);
-    const usedSoFar = await getUsedTokens(env, quotaKey);
+    const limit = auth.quota.limit || DAILY_TOKEN_LIMIT;
+    const usedSoFar = auth.quota.used || 0;
 
-    // GET quota status shortcut via POST /quota
     if (url.pathname === "/quota") {
-      return jsonResponse({
-        userId: auth.userId,
-        limit: DAILY_TOKEN_LIMIT,
-        used: usedSoFar,
-        remaining: Math.max(0, DAILY_TOKEN_LIMIT - usedSoFar),
-        resetsAtUtc: `${new Date().toISOString().slice(0, 10)}T23:59:59Z`,
-      });
+      return jsonResponse({ userId: auth.userId, ...auth.quota });
     }
 
-    if (usedSoFar >= DAILY_TOKEN_LIMIT) {
+    if (usedSoFar >= limit) {
       return jsonResponse(
         {
-          error: `Daily free quota reached (${DAILY_TOKEN_LIMIT.toLocaleString()} tokens/day). Resets at 00:00 UTC or add your own API key in Settings.`,
-          quota: { limit: DAILY_TOKEN_LIMIT, used: usedSoFar, remaining: 0 },
+          error: `Daily free quota reached (${limit.toLocaleString()} tokens/day). Resets at 00:00 UTC or add your own API key in Settings.`,
+          quota: auth.quota,
         },
         429,
         {
-          "X-Quota-Limit": String(DAILY_TOKEN_LIMIT),
+          "X-Quota-Limit": String(limit),
           "X-Quota-Used": String(usedSoFar),
           "X-Quota-Remaining": "0",
         }
@@ -190,7 +163,6 @@ export default {
     const promptEst = estimatePromptTokens(payload.messages);
     const isStream = Boolean(payload.stream);
 
-    // 3. Upstream provider pool (Gemini primary!)
     const pool = [
       env.GEMINI_API_KEY && {
         name: "gemini",
@@ -213,23 +185,18 @@ export default {
     ].filter(Boolean);
 
     if (pool.length === 0) {
-      return jsonResponse({ error: "No upstream API key configured. Run: npx wrangler secret put GEMINI_API_KEY" }, 503);
+      return jsonResponse({ error: "No upstream API key configured on relay worker." }, 503);
     }
 
     const quotaHeaders = {
-      "X-Quota-Limit": String(DAILY_TOKEN_LIMIT),
+      "X-Quota-Limit": String(limit),
       "X-Quota-Used": String(usedSoFar),
-      "X-Quota-Remaining": String(Math.max(0, DAILY_TOKEN_LIMIT - usedSoFar)),
+      "X-Quota-Remaining": String(Math.max(0, limit - usedSoFar)),
     };
 
     for (const target of pool) {
-      const upstreamBody = {
-        ...payload,
-        model: target.model,
-      };
-      if (isStream) {
-        upstreamBody.stream_options = { include_usage: true };
-      }
+      const upstreamBody = { ...payload, model: target.model };
+      if (isStream) upstreamBody.stream_options = { include_usage: true };
 
       const upstream = await fetch(target.url, {
         method: "POST",
@@ -240,9 +207,7 @@ export default {
         body: JSON.stringify(upstreamBody),
       });
 
-      if (!upstream.ok) {
-        continue;
-      }
+      if (!upstream.ok) continue;
 
       if (!isStream) {
         const text = await upstream.text();
@@ -250,28 +215,24 @@ export default {
         try {
           const parsed = JSON.parse(text);
           const reported = parsed?.usage?.total_tokens;
-          if (typeof reported === "number" && reported > 0) {
-            consumed = reported;
-          } else {
-            const replyText = parsed?.choices?.[0]?.message?.content || "";
-            consumed = promptEst + estimateTokensFromText(replyText);
-          }
+          consumed = typeof reported === "number" && reported > 0
+            ? reported
+            : promptEst + estimateTokensFromText(parsed?.choices?.[0]?.message?.content || "");
         } catch {
           consumed = promptEst + estimateTokensFromText(text);
         }
-        const nextUsed = await addUsedTokens(env, quotaKey, consumed);
+        const updated = await addTokensInTidb(auth.token, consumed, env);
         return new Response(text, {
           status: upstream.status,
           headers: corsHeaders({
             "Content-Type": upstream.headers.get("Content-Type") || "application/json",
-            "X-Quota-Limit": String(DAILY_TOKEN_LIMIT),
-            "X-Quota-Used": String(nextUsed),
-            "X-Quota-Remaining": String(Math.max(0, DAILY_TOKEN_LIMIT - nextUsed)),
+            "X-Quota-Limit": String(updated?.limit ?? limit),
+            "X-Quota-Used": String(updated?.used ?? usedSoFar + consumed),
+            "X-Quota-Remaining": String(updated?.remaining ?? Math.max(0, limit - usedSoFar - consumed)),
           }),
         });
       }
 
-      // Streaming SSE: tee stream, count tokens asynchronously in waitUntil
       const [clientStream, meterStream] = upstream.body.tee();
       ctx.waitUntil(
         (async () => {
@@ -286,15 +247,13 @@ export default {
               bytesRead += value.byteLength;
               const chunk = decoder.decode(value, { stream: true });
               const match = chunk.match(/"total_tokens"\s*:\s*(\d+)/);
-              if (match) {
-                exactTotal = parseInt(match[1], 10) || exactTotal;
-              }
+              if (match) exactTotal = parseInt(match[1], 10) || exactTotal;
             }
           } catch {
-            // Best-effort metering
+            // best-effort metering
           }
           const consumed = exactTotal > 0 ? exactTotal : promptEst + Math.ceil(bytesRead / 16);
-          await addUsedTokens(env, quotaKey, consumed);
+          await addTokensInTidb(auth.token, consumed, env);
         })()
       );
 

@@ -3,6 +3,10 @@
   "name": "donzyx-ide-panel",
   "cleanUrls": true,
   "trailingSlash": false,
+  "rewrites": [
+    { "source": "/api/auth/google/callback", "destination": "/api/auth?action=google/callback" },
+    { "source": "/api/auth/:action", "destination": "/api/auth?action=:action" }
+  ],
   "headers": [
     {
       "source": "/(.*)",
@@ -16,7 +20,7 @@
       "source": "/releases/(.*)\\.apk",
       "headers": [
         { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
-        { "key": "Content-Disposition", "value": "attachment; filename=\"Donzyx-IDE-v1.4.9-debug.apk\"" }
+        { "key": "Content-Disposition", "value": "attachment; filename=\"Donzyx-IDE-v2.0.0-debug.apk\"" }
       ]
     },
     {
