@@ -195,7 +195,7 @@ class AuthService(
     }
 
     /**
-     * Verifies a 6-digit Supabase signup OTP code via `POST /auth/v1/verify`.
+     * Verifies a 6-to-8-digit Supabase signup OTP code via `POST /auth/v1/verify`.
      */
     suspend fun verifySignupOtp(
         email: String,
@@ -207,8 +207,8 @@ class AuthService(
         }
         val cleanEmail = email.trim()
         val cleanCode = otpCode.filter(Char::isDigit).trim()
-        if (cleanCode.length < 6) {
-            return@withContext AuthResult.Failure("Enter the 6-digit verification code sent to your email.")
+        if (cleanCode.length !in 6..10) {
+            return@withContext AuthResult.Failure("Enter the 6–8 digit verification code sent to your email.")
         }
         val root = currentBaseUrl().removeSuffix("/auth/v1").trimEnd('/')
         val apiKey = currentApiKey()
@@ -354,12 +354,40 @@ class AuthService(
                 val session = parseSession(detectedMode, obj, email, displayName)
                 if (session == null) {
                     return@withContext if (isRegister && detectedMode == AuthBackendMode.SUPABASE) {
-                        DonzyxLogger.info("AUTH", "Signup succeeded; OTP verification required for $email")
-                        AuthResult.OtpRequired(
-                            email = email,
-                            displayName = displayName,
-                            message = "We sent a 6-digit verification code to $email. Enter it below to activate your account."
-                        )
+                        val identities = obj.optJSONArray("identities")
+                            ?: obj.optJSONObject("user")?.optJSONArray("identities")
+                        val isExistingOrPending = identities != null && identities.length() == 0
+                        if (isExistingOrPending) {
+                            DonzyxLogger.warn("AUTH", "Signup returned empty identities for $email; attempting resend OTP")
+                            val resendResult = resendSignupOtp(email)
+                            if (resendResult.isSuccess) {
+                                AuthResult.OtpRequired(
+                                    email = email,
+                                    displayName = displayName,
+                                    message = "We sent a fresh verification code to $email. Enter the 6–8 digit code below."
+                                )
+                            } else {
+                                val errText = resendResult.exceptionOrNull()?.message.orEmpty()
+                                val alreadyConfirmed = errText.contains("already", true) ||
+                                    errText.contains("confirmed", true)
+                                if (alreadyConfirmed) {
+                                    AuthResult.Failure("This email is already registered and verified. Please sign in instead.")
+                                } else {
+                                    AuthResult.OtpRequired(
+                                        email = email,
+                                        displayName = displayName,
+                                        message = "This email already requested a code. Check Inbox/Spam, or wait a moment and tap Resend Code. ${errText}".trim()
+                                    )
+                                }
+                            }
+                        } else {
+                            DonzyxLogger.info("AUTH", "Signup succeeded; OTP verification required for $email")
+                            AuthResult.OtpRequired(
+                                email = email,
+                                displayName = displayName,
+                                message = "We sent a verification code to $email. Enter the 6–8 digit code below to activate your account."
+                            )
+                        }
                     } else {
                         AuthResult.Failure(
                             if (isRegister) "Account created! Please check your email inbox to verify your account before signing in."
@@ -469,7 +497,7 @@ class AuthService(
             parsed.contains("EMAIL_EXISTS", true) || parsed.contains("already registered", true) || code == 409 ->
                 "This email address is already registered. Try signing in instead."
             code == 400 || code == 401 -> parsed.ifBlank { "Invalid email or password (HTTP $code)." }
-            code == 429 -> "Too many attempts. Please wait a moment and retry."
+            code == 429 -> parsed.ifBlank { "Too many attempts. Please wait 60 seconds and retry." }
             else -> parsed.ifBlank { "Server returned HTTP $code." }
         }
     }

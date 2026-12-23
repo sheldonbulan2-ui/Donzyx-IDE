@@ -1,12 +1,12 @@
 {
-  "latestVersion": "1.4.5-stable",
-  "latestVersionCode": 1087,
+  "latestVersion": "1.4.6-stable",
+  "latestVersionCode": 1088,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.5-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v1.4.6-debug.apk",
   "changelog": [
-    "Fixed signup bug where email confirmation caused 'Authentication Failed' banner — now opens real 6-digit Email OTP verification screen",
-    "Added real Supabase OTP verify (/auth/v1/verify) and Resend Code (/auth/v1/resend) flow",
-    "Removed Unique Device ID card, Auth Server Settings button, and Supabase Connected badge from Create Account / Sign In screens"
+    "Expanded Email OTP input and verification to accept 6–8 digit codes (fixing Supabase 8-digit OTP rejection)",
+    "Fixed repeat OTP signup: detects empty identities[] from Supabase and automatically calls /auth/v1/resend",
+    "Added 60-second Resend Code cooldown timer and preserved real HTTP 429 rate-limit messages"
   ]
 }

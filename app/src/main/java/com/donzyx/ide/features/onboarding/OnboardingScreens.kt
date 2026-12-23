@@ -193,7 +193,15 @@ fun AuthScreen(
     var otpCode by remember { mutableStateOf("") }
     var otpMessage by remember { mutableStateOf("") }
     var resendingOtp by remember { mutableStateOf(false) }
+    var resendCooldownSec by remember { mutableStateOf(0) }
     var showBiometricOptIn by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resendCooldownSec) {
+        if (resendCooldownSec > 0) {
+            kotlinx.coroutines.delay(1000L)
+            resendCooldownSec -= 1
+        }
+    }
 
     val deviceId = container.deviceId
 
@@ -262,8 +270,9 @@ fun AuthScreen(
                     otpMessage = result.message
                     otpCode = ""
                     otpStepActive = true
+                    resendCooldownSec = 60
                     errorMsg = null
-                    onToast("Verification code sent to ${result.email}", false)
+                    onToast("Verification code ready for ${result.email}", false)
                 }
                 is AuthResult.Failure -> {
                     errorMsg = result.message
@@ -276,8 +285,8 @@ fun AuthScreen(
         if (isLoading) return
         errorMsg = null
         val clean = otpCode.filter(Char::isDigit).trim()
-        if (clean.length < 6) {
-            errorMsg = "Enter the 6-digit verification code from your email."
+        if (clean.length !in 6..10) {
+            errorMsg = "Enter the 6–8 digit verification code from your email."
             return
         }
         loadingLabel = "Verifying code..."
@@ -370,7 +379,7 @@ fun AuthScreen(
                     Text("Verify Your Email", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
                     Spacer(Modifier.height(DonzyxSpacing.xs))
                     Text(
-                        otpMessage.ifBlank { "Enter the 6-digit verification code sent to $otpEmail." },
+                        otpMessage.ifBlank { "Enter the 6–8 digit verification code sent to $otpEmail." },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary,
                         textAlign = TextAlign.Center
@@ -378,9 +387,9 @@ fun AuthScreen(
                     Spacer(Modifier.height(DonzyxSpacing.xl))
                     DonzyxTextField(
                         value = otpCode,
-                        onValueChange = { otpCode = it.filter(Char::isDigit).take(6); errorMsg = null },
-                        label = "6-Digit Verification Code",
-                        placeholder = "123456",
+                        onValueChange = { otpCode = it.filter(Char::isDigit).take(8); errorMsg = null },
+                        label = "Verification Code (6–8 digits)",
+                        placeholder = "12345678",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -392,26 +401,35 @@ fun AuthScreen(
                     DonzyxButton(
                         text = "Verify & Continue",
                         onClick = ::submitOtp,
-                        enabled = !isLoading && otpCode.length == 6,
+                        enabled = !isLoading && otpCode.length in 6..8,
                         loading = isLoading,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(DonzyxSpacing.sm))
                     Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
-                            enabled = !resendingOtp && !isLoading,
+                            enabled = !resendingOtp && !isLoading && resendCooldownSec == 0,
                             onClick = {
                                 resendingOtp = true
                                 errorMsg = null
                                 scope.launch {
                                     val r = container.authService.resendSignupOtp(otpEmail)
                                     resendingOtp = false
-                                    r.onSuccess { onToast(it, false) }
-                                        .onFailure { errorMsg = it.message ?: "Failed to resend code." }
+                                    r.onSuccess {
+                                        resendCooldownSec = 60
+                                        onToast(it, false)
+                                    }.onFailure {
+                                        errorMsg = it.message ?: "Failed to resend code."
+                                    }
                                 }
                             }
                         ) {
-                            Text(if (resendingOtp) "Sending..." else "Resend Code", color = c.accent)
+                            val resendLabel = when {
+                                resendingOtp -> "Sending..."
+                                resendCooldownSec > 0 -> "Resend (${resendCooldownSec}s)"
+                                else -> "Resend Code"
+                            }
+                            Text(resendLabel, color = if (resendCooldownSec > 0) c.textMuted else c.accent)
                         }
                         Text("•", color = c.textMuted)
                         TextButton(onClick = { otpStepActive = false; isRegister = false; errorMsg = null }) {
