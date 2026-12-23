@@ -30,19 +30,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -57,6 +63,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,7 +75,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.donzyx.ide.LocalAppContainer
@@ -86,12 +97,33 @@ import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
+import com.donzyx.ide.engine.builders.WorkflowRunSummary
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.terminal.TerminalLineKind
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.launch
 import java.io.File
+
+// Dedicated Termux high-contrast colors (legible regardless of Light/Dark/OLED app theme)
+private object TermuxColors {
+    val Bg = Color(0xFF0A0E17)
+    val Output = Color(0xFFE5E7EB)
+    val Prompt = Color(0xFF4ADE80)
+    val Error = Color(0xFFF87171)
+    val Warning = Color(0xFFFBBF24)
+    val Info = Color(0xFF38BDF8)
+    val Success = Color(0xFF34D399)
+}
+
+private fun termuxColorFor(kind: TerminalLineKind): Color = when (kind) {
+    TerminalLineKind.PROMPT -> TermuxColors.Prompt
+    TerminalLineKind.ERROR -> TermuxColors.Error
+    TerminalLineKind.WARNING -> TermuxColors.Warning
+    TerminalLineKind.INFO -> TermuxColors.Info
+    TerminalLineKind.SUCCESS -> TermuxColors.Success
+    TerminalLineKind.OUTPUT -> TermuxColors.Output
+}
 
 @Composable
 fun ApkBuilderScreen(
@@ -106,19 +138,22 @@ fun ApkBuilderScreen(
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == "APK" }
     val ghToken = container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN)
-    var buildMode by remember { mutableStateOf("On-Device") }
+    var buildMode by remember { mutableStateOf("Cloud Build") }
     val apkOutput = remember(project) {
         project?.let { File(container.prootRuntime.buildOutputsDir, "${it.name}-debug.apk") }
     }
-    val rootFsReady = container.prootRuntime.isRootFsVerified("ubuntu-24.04") ||
-        container.prootRuntime.isRootFsVerified("debian-12") ||
-        container.prootRuntime.isRootFsVerified("alpine-3.20")
+    val verifiedDistro = container.terminalManager.resolvedDistroId()
     val scope = rememberCoroutineScope()
     var cloudRepo by remember { mutableStateOf("") }
+    var cloudBranch by remember { mutableStateOf("main") }
+    var cloudWorkflow by remember { mutableStateOf("android-build.yml") }
     var triggeringCloud by remember { mutableStateOf(false) }
+    var checkingRuns by remember { mutableStateOf(false) }
+    var runs by remember { mutableStateOf<List<WorkflowRunSummary>>(emptyList()) }
+    var toolchainLog by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
-        DonzyxTopBar(title = "APK Builder & Compiler", onBack = onBack)
+        DonzyxTopBar(title = "APK Builder & Compiler", subtitle = project?.name ?: "Android", onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -141,7 +176,7 @@ fun ApkBuilderScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                listOf("On-Device", "Cloud Build").forEach { mode ->
+                listOf("Cloud Build", "On-Device").forEach { mode ->
                     FilterChip(
                         selected = buildMode == mode,
                         onClick = { buildMode = mode },
@@ -154,33 +189,136 @@ fun ApkBuilderScreen(
                 }
             }
 
-            if (buildMode == "On-Device" && !rootFsReady) {
-                DonzyxErrorBanner(
-                    message = "On-Device Gradle/AAPT2 Toolchain Not Installed",
-                    detail = "PRoot Linux RootFS with OpenJDK 17 & Android SDK CLI tools is not installed yet. Switch to Cloud Build (GitHub Actions) or install the RootFS from Setup/About."
-                )
-            }
             if (buildMode == "Cloud Build") {
                 if (ghToken.isNullOrBlank()) {
                     DonzyxErrorBanner(
                         message = "GitHub Token Not Configured",
-                        detail = "Cloud APK Build uses GitHub Actions workflow dispatch. Add a GitHub PAT in Settings > API Keys to trigger remote builds."
+                        detail = "Add your GitHub Personal Access Token in Settings > API Keys to trigger real GitHub Actions APK builds and download artifacts."
                     )
                 } else {
                     DonzyxTextField(value = cloudRepo, onValueChange = { cloudRepo = it }, label = "GitHub Repo (owner/repo)", placeholder = "username/my-android-app")
-                    DonzyxButton(
-                        text = "Dispatch GitHub Actions Build",
-                        loading = triggeringCloud,
-                        onClick = {
-                            triggeringCloud = true
-                            scope.launch {
-                                val res = container.cloudBuild.triggerWorkflowDispatch(ghToken, cloudRepo.trim())
-                                triggeringCloud = false
-                                onToast(res.getOrElse { it.message ?: "Failed" }, res.isFailure)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DonzyxTextField(value = cloudBranch, onValueChange = { cloudBranch = it }, label = "Branch", modifier = Modifier.weight(1f))
+                        DonzyxTextField(value = cloudWorkflow, onValueChange = { cloudWorkflow = it }, label = "Workflow", modifier = Modifier.weight(1.4f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        DonzyxButton(
+                            text = "Dispatch Build",
+                            loading = triggeringCloud,
+                            onClick = {
+                                triggeringCloud = true
+                                scope.launch {
+                                    val res = container.cloudBuild.triggerWorkflowDispatch(
+                                        githubPat = ghToken,
+                                        ownerRepo = cloudRepo.trim(),
+                                        workflowFile = cloudWorkflow.trim().ifBlank { "android-build.yml" },
+                                        ref = cloudBranch.trim().ifBlank { "main" }
+                                    )
+                                    triggeringCloud = false
+                                    onToast(res.getOrElse { it.message ?: "Failed" }, res.isFailure)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        DonzyxButton(
+                            text = "Check Runs",
+                            variant = ButtonVariant.Secondary,
+                            loading = checkingRuns,
+                            onClick = {
+                                checkingRuns = true
+                                scope.launch {
+                                    val res = container.cloudBuild.listWorkflowRuns(ghToken, cloudRepo.trim())
+                                    checkingRuns = false
+                                    res.onSuccess { runs = it; onToast("Loaded ${it.size} build run(s)", false) }
+                                        .onFailure { onToast(it.message ?: "Failed to load runs", true) }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (runs.isNotEmpty()) {
+                        DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                            Text("Recent GitHub Actions Builds", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                            Spacer(Modifier.height(6.dp))
+                            runs.forEach { run ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        if (run.htmlUrl.isNotBlank()) {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))) }
+                                        }
+                                    }.padding(vertical = 6.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${run.name} #${run.id}", style = MaterialTheme.typography.labelMedium, color = c.textPrimary)
+                                        Text("${run.status} • ${run.conclusion}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                    }
+                                    DonzyxBadge(
+                                        run.conclusion.uppercase(),
+                                        color = when (run.conclusion) {
+                                            "success" -> c.success
+                                            "failure" -> c.error
+                                            else -> c.warning
+                                        }
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                        }
+                    }
+                }
+            } else {
+                if (verifiedDistro == null) {
+                    DonzyxErrorBanner(
+                        message = "PRoot Linux RootFS Not Installed",
+                        detail = "Install Ubuntu/Debian/Alpine RootFS first to inspect or run OpenJDK/Gradle checks on-device. Cloud Build is recommended for fast APK compilation."
                     )
+                } else {
+                    DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                        Text("On-Device Toolchain ($verifiedDistro)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Check java, javac, gradle & aapt2 inside PRoot, or install OpenJDK 17 headless.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DonzyxButton(
+                                text = "Check Tools",
+                                variant = ButtonVariant.Secondary,
+                                onClick = {
+                                    scope.launch {
+                                        val projDir = project?.let { File(it.rootPath) }
+                                        container.terminalManager.executeCommand(
+                                            "bash",
+                                            "which java javac gradle aapt2 d8 || true; java -version 2>&1 || true",
+                                            projDir
+                                        )
+                                        toolchainLog = "Output sent to Terminal > bash tab."
+                                        onToast("Checked APK toolchain in Terminal", false)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            DonzyxButton(
+                                text = "Install JDK 17",
+                                leadingIcon = Icons.Rounded.Download,
+                                onClick = {
+                                    scope.launch {
+                                        val installCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
+                                            "apk add --no-cache openjdk17"
+                                        } else {
+                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless gradle"
+                                        }
+                                        container.terminalManager.executeCommand("bash", installCmd)
+                                        toolchainLog = "Install running in Terminal > bash tab."
+                                        onToast("Started JDK 17 install in Terminal", false)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (toolchainLog.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(toolchainLog, style = MaterialTheme.typography.labelSmall, color = c.info)
+                        }
+                    }
                 }
             }
 
@@ -188,7 +326,7 @@ fun ApkBuilderScreen(
                 Text("Build Pipeline Stages", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 Spacer(Modifier.height(8.dp))
                 listOf(
-                    "1. Scan dependencies & AndroidManifest.xml",
+                    "1. Scan AndroidManifest.xml & .github/workflows/android-build.yml",
                     "2. Resource compilation (AAPT2)",
                     "3. Compile Java/Kotlin source code",
                     "4. D8 dexing (classes.dex)",
@@ -236,11 +374,13 @@ fun LocalWebServerScreen(
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val status by container.webServer.status.collectAsState()
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project: ProjectEntity? = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == "WEB" }
 
     var portText by remember(project) { mutableStateOf((project?.port ?: status.port).toString()) }
+    var starting by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showQr by remember { mutableStateOf(false) }
 
@@ -251,22 +391,38 @@ fun LocalWebServerScreen(
         }
     }
 
+    LaunchedEffect(status.running, status.port) {
+        if (status.running) {
+            webViewRef?.loadUrl(status.loopbackUrl)
+        }
+    }
+
     fun startOrRestart() {
         val dir = project?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir
-        val port = portText.toIntOrNull() ?: 8080
-        val res = container.webServer.start(dir, port)
-        if (res.isSuccess) {
-            webViewRef?.loadUrl("http://127.0.0.1:$port/")
-            onToast("Serving on http://127.0.0.1:$port", false)
-        } else {
-            onToast(res.exceptionOrNull()?.message ?: "Failed to start", true)
+        val port = portText.filter(Char::isDigit).toIntOrNull() ?: 8080
+        starting = true
+        scope.launch {
+            val res = container.webServer.startWithRuntime(
+                prootRuntime = container.prootRuntime,
+                rootDir = dir,
+                port = port,
+                preferredDistroId = container.terminalManager.resolvedDistroId()
+            )
+            starting = false
+            if (res.isSuccess) {
+                val activeMode = container.webServer.status.value.modeLabel
+                webViewRef?.loadUrl("http://127.0.0.1:$port/")
+                onToast("$activeMode serving on :$port", false)
+            } else {
+                onToast(res.exceptionOrNull()?.message ?: "Failed to start", true)
+            }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "Local Web Server",
-            subtitle = project?.name ?: "Embedded HTTP/1.1",
+            subtitle = project?.name ?: "PHP / Node / HTTP",
             onBack = onBack,
             actions = {
                 IconButton(onClick = { showQr = true }) {
@@ -285,7 +441,7 @@ fun LocalWebServerScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PulsingStatusDot(color = if (status.running) c.success else c.textMuted, active = status.running)
                     DonzyxBadge(
-                        if (status.running) "SERVER RUNNING" else "STOPPED",
+                        if (status.running) status.modeLabel.uppercase() else "STOPPED",
                         color = if (status.running) c.success else c.textSecondary
                     )
                     Spacer(Modifier.weight(1f))
@@ -308,23 +464,26 @@ fun LocalWebServerScreen(
                         }
                     }) { Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open Browser", tint = c.accent) }
                 }
+                Spacer(Modifier.height(DonzyxSpacing.sm))
+                DonzyxTextField(
+                    value = portText,
+                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                    label = "Port (1024–65535)",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 status.lastError?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = c.error)
                 }
             }
 
-            // Service toggles matching Reference (19)
             DonzyxCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = DonzyxSpacing.lg, vertical = DonzyxSpacing.sm)) {
-                ServerToggleRow("Embedded HTTP Preview Server", "Port ${status.port}", status.running) { on ->
-                    if (on) startOrRestart() else container.webServer.stop()
-                }
-                ServerToggleRow("PHP Built-in Server (PRoot)", "Requires PRoot php-cli", status.phpEnabled) { container.webServer.togglePhp(it) }
+                ServerToggleRow("PHP Built-in Server (PRoot)", "Real php -S execution (fallback: static)", status.phpEnabled) { container.webServer.togglePhp(it) }
+                ServerToggleRow("Node.js Server (PRoot)", "Runs server.js if present in project", status.nodeEnabled) { container.webServer.toggleNode(it) }
                 ServerToggleRow("SQLite Database / Inspector", "Built-in Android SQLite", status.sqliteEnabled) { container.webServer.toggleSqlite(it) }
-                ServerToggleRow("Node.js / Vite Server (PRoot)", "Requires PRoot nodejs", status.nodeEnabled) { container.webServer.toggleNode(it) }
             }
 
-            // Embedded live WebView Preview
             DonzyxCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().background(c.surfaceElevated).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -335,7 +494,7 @@ fun LocalWebServerScreen(
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload Preview", tint = c.textPrimary, modifier = Modifier.size(16.dp))
                     }
                 }
-                Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(280.dp)) {
                     if (status.running) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -350,8 +509,8 @@ fun LocalWebServerScreen(
                             }
                         )
                     } else {
-                        Box(modifier = Modifier.fillMaxSize().background(c.terminalBackground), contentAlignment = Alignment.Center) {
-                            Text("Start the server to preview live HTML/CSS/JS", style = MaterialTheme.typography.bodySmall, color = c.textMuted)
+                        Box(modifier = Modifier.fillMaxSize().background(TermuxColors.Bg), contentAlignment = Alignment.Center) {
+                            Text("Start the server to preview live HTML/CSS/JS/PHP", style = MaterialTheme.typography.bodySmall, color = TermuxColors.Output.copy(alpha = 0.7f))
                         }
                     }
                 }
@@ -363,12 +522,14 @@ fun LocalWebServerScreen(
                     text = if (status.running) "Stop Server" else "Start Server",
                     variant = if (status.running) ButtonVariant.Destructive else ButtonVariant.Primary,
                     leadingIcon = if (status.running) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    loading = starting,
                     onClick = { if (status.running) container.webServer.stop() else startOrRestart() },
                     modifier = Modifier.weight(1f)
                 )
                 DonzyxButton(
                     text = "Restart",
                     variant = ButtonVariant.Secondary,
+                    enabled = !starting,
                     onClick = ::startOrRestart,
                     modifier = Modifier.weight(1f)
                 )
@@ -423,6 +584,17 @@ fun StackConsoleScreen(
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == mode }
     val listState = rememberLazyListState()
+    var inputText by remember { mutableStateOf("") }
+
+    val verifiedDistro = container.terminalManager.resolvedDistroId()
+    val hasGpp = verifiedDistro != null && container.prootRuntime.hasGuestBinary(verifiedDistro, "g++")
+    val hasPython = verifiedDistro != null && container.prootRuntime.hasGuestBinary(verifiedDistro, "python3")
+
+    LaunchedEffect(project) {
+        if (project != null) {
+            container.terminalManager.setTabWorkingDir(tabId, File(project.rootPath))
+        }
+    }
 
     LaunchedEffect(tab?.lines?.size) {
         val sz = tab?.lines?.size ?: 0
@@ -430,27 +602,62 @@ fun StackConsoleScreen(
     }
 
     val quickCmds = if (mode == "PYTHON") {
-        listOf("python3 --version", "ls -la", "cat main.py", "clear")
+        listOf("python3 --version", "pip list", "ls -la", "clear")
     } else {
-        listOf("ls -la", "cat CMakeLists.txt", "cat src/main.cpp", "clear")
+        listOf("g++ --version | head -n 1", "cmake -B build && cmake --build build", "ls -la", "clear")
+    }
+
+    fun runPrimary() {
+        val cwd = project?.let { File(it.rootPath) }
+        val slug = project?.name?.ifBlank { "app" } ?: "app"
+        val cmd = if (mode == "PYTHON") {
+            "if [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u main.py; else python3 -u main.py; fi"
+        } else {
+            val std = when (project?.cppStandard) {
+                "C++23" -> "23"
+                "C++17" -> "17"
+                else -> "20"
+            }
+            "mkdir -p build && g++ -std=c++$std -Wall -Wextra src/main.cpp -o \"build/$slug\" && \"./build/$slug\""
+        }
+        scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
+    }
+
+    fun submitInput() {
+        val text = inputText
+        if (text.isEmpty()) return
+        inputText = ""
+        val cwd = project?.let { File(it.rootPath) }
+        scope.launch {
+            if (tab?.running == true) {
+                container.terminalManager.sendInput(tabId, text)
+            } else {
+                container.terminalManager.executeCommand(tabId, text, cwd)
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = if (mode == "PYTHON") "Python Interpreter" else "C++ Build & Run",
-            subtitle = project?.name ?: "Local Shell",
+            subtitle = "${project?.name ?: "Workspace"} • ${verifiedDistro ?: "PRoot missing"}",
             onBack = onBack
         )
-        Column(modifier = Modifier.padding(DonzyxSpacing.lg), verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
+        Column(modifier = Modifier.padding(DonzyxSpacing.md), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(project?.name ?: "No $mode Project", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                         Text(
-                            if (mode == "PYTHON") "Interpreter: python3 (requires PRoot for full pip/venv)"
-                            else "Compiler: gcc/clang + cmake (requires PRoot RootFS)",
+                            when {
+                                verifiedDistro == null -> "Linux RootFS not installed — install Ubuntu/Debian/Alpine in Setup."
+                                mode == "PYTHON" && hasPython -> "Ready: python3 in $verifiedDistro (stdin supported)"
+                                mode == "PYTHON" -> "python3 missing in $verifiedDistro"
+                                hasGpp -> "Ready: g++ compile & execute in $verifiedDistro"
+                                else -> "g++ compiler not installed yet (Lite profile)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = c.textSecondary
+                            color = if ((mode == "PYTHON" && hasPython) || (mode == "CPP" && hasGpp)) c.success else c.warning
                         )
                     }
                     tab?.lastExitCode?.let { code ->
@@ -458,29 +665,43 @@ fun StackConsoleScreen(
                     }
                 }
             }
+            if (mode == "CPP" && verifiedDistro != null && !hasGpp) {
+                DonzyxButton(
+                    text = "Install C++ Compiler (g++ + make)",
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = Icons.Rounded.Download,
+                    onClick = {
+                        val pkgCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
+                            "apk add --no-cache gcc g++ musl-dev make"
+                        } else {
+                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev make"
+                        }
+                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         DonzyxCard(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.lg),
-            backgroundColor = c.terminalBackground,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.md),
+            backgroundColor = TermuxColors.Bg,
             contentPadding = PaddingValues(DonzyxSpacing.md)
         ) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(tab?.lines.orEmpty(), key = { it.id }) { line ->
-                    val fg = when (line.kind) {
-                        TerminalLineKind.PROMPT -> c.success
-                        TerminalLineKind.ERROR -> c.error
-                        TerminalLineKind.WARNING -> c.warning
-                        TerminalLineKind.INFO -> c.info
-                        TerminalLineKind.SUCCESS -> c.success
-                        TerminalLineKind.OUTPUT -> c.textPrimary
-                    }
-                    Text(line.text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = fg, modifier = Modifier.padding(vertical = 1.dp))
+                    Text(
+                        line.text,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = termuxColorFor(line.kind),
+                        modifier = Modifier.padding(vertical = 1.dp)
+                    )
                 }
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = DonzyxSpacing.lg, vertical = DonzyxSpacing.sm),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             quickCmds.forEach { cmd ->
                 Surface(
@@ -495,18 +716,43 @@ fun StackConsoleScreen(
                     Text(cmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
+            if (tab?.running == true) {
+                Surface(
+                    shape = RoundedCornerShape(DonzyxRadii.sm),
+                    color = c.errorContainer,
+                    border = BorderStroke(1.dp, c.error),
+                    modifier = Modifier.clickable { container.terminalManager.cancelRunning(tabId) }
+                ) {
+                    Text("Ctrl+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DonzyxTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                label = if (tab?.running == true) "stdin input" else "$ command",
+                placeholder = if (tab?.running == true) "Send input to running process..." else "Run shell command...",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitInput() }),
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = ::submitInput, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = c.accent)
+            }
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.lg), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
+            Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
                 DonzyxButton("Ask AI", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.AutoAwesome, onClick = onAskAi)
                 DonzyxButton(
-                    text = if (mode == "PYTHON") "Run Script" else "Build & Run",
+                    text = if (mode == "PYTHON") "Run main.py" else "Compile & Run",
                     leadingIcon = Icons.Rounded.PlayArrow,
-                    onClick = {
-                        val cwd = project?.let { File(it.rootPath) }
-                        val cmd = if (mode == "PYTHON") "python3 main.py" else "cmake -B build && cmake --build build"
-                        scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
-                    },
+                    enabled = tab?.running != true,
+                    onClick = ::runPrimary,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -528,32 +774,55 @@ fun TerminalScreen(
     val activeTabId by container.terminalManager.activeTabId.collectAsState()
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     var input by remember { mutableStateOf("") }
+    var fontSizeSp by remember { mutableFloatStateOf(12f) }
+    var historyCursor by remember(activeTabId) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(activeTab.lines.size, activeTabId) {
         if (activeTab.lines.isNotEmpty()) listState.animateScrollToItem(activeTab.lines.size - 1)
     }
 
+    fun submitCommand() {
+        val raw = input
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        input = ""
+        historyCursor = -1
+        scope.launch {
+            if (activeTab.running) {
+                container.terminalManager.sendInput(activeTab.id, raw)
+            } else {
+                container.terminalManager.executeCommand(activeTab.id, trimmed)
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = "Terminal: ${activeTab.title}",
-            subtitle = if (activeTab.running) "Running..." else "online",
+            title = "${activeTab.distroName}:${activeTab.displayPath}",
+            subtitle = if (activeTab.running) "running • stdin ready" else "Termux shell • ${activeTab.title}",
             actions = {
-                IconButton(onClick = { container.terminalManager.clearTab(activeTab.id) }) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear", tint = c.textSecondary)
+                IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Smaller text", tint = c.textSecondary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = { container.terminalManager.addTab() }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New Tab", tint = c.accent)
+                IconButton(onClick = { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(20f) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Larger text", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { container.terminalManager.clearTab(activeTab.id) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { container.terminalManager.addTab() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Tab", tint = c.accent, modifier = Modifier.size(20.dp))
                 }
             }
         )
 
-        // Pill tab strip matching Reference (22)
+        // Termux-style tab strip with close button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = DonzyxSpacing.md, vertical = 8.dp),
+                .padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             tabs.forEach { t ->
@@ -564,12 +833,25 @@ fun TerminalScreen(
                     border = BorderStroke(1.dp, if (selected) c.accent else c.border),
                     modifier = Modifier.clickable { container.terminalManager.selectTab(t.id) }
                 ) {
-                    Text(
-                        t.title,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) c.accent else c.textSecondary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            t.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) c.accent else c.textSecondary
+                        )
+                        if (tabs.size > 1) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close tab",
+                                tint = c.textMuted,
+                                modifier = Modifier.size(13.dp).clickable { container.terminalManager.closeTab(t.id) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -588,36 +870,30 @@ fun TerminalScreen(
             )
         }
 
+        // Authentic high-contrast Termux terminal viewport
         DonzyxCard(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = DonzyxSpacing.md),
-            backgroundColor = c.terminalBackground,
+            backgroundColor = TermuxColors.Bg,
             contentPadding = PaddingValues(DonzyxSpacing.md)
         ) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(activeTab.lines, key = { it.id }) { line ->
-                    val fg = when (line.kind) {
-                        TerminalLineKind.PROMPT -> c.success
-                        TerminalLineKind.ERROR -> c.error
-                        TerminalLineKind.WARNING -> c.warning
-                        TerminalLineKind.INFO -> c.info
-                        TerminalLineKind.SUCCESS -> c.success
-                        TerminalLineKind.OUTPUT -> c.textPrimary
-                    }
                     Text(
                         text = line.text,
                         fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fg,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp + 4f).sp,
+                        color = termuxColorFor(line.kind),
                         modifier = Modifier.padding(vertical = 1.dp)
                     )
                 }
             }
         }
 
-        // Shortcut bar
+        // Authentic Termux Extra-Keys Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -625,36 +901,56 @@ fun TerminalScreen(
                 .padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("ls -la", "pwd", "uname -a", "clear").forEach { cmd ->
-                Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.sm),
-                    color = c.surfaceElevated,
-                    border = BorderStroke(1.dp, c.border),
-                    modifier = Modifier.clickable {
-                        scope.launch { container.terminalManager.executeCommand(activeTab.id, cmd) }
+            listOf(
+                "CTRL+C" to { container.terminalManager.cancelRunning(activeTab.id) },
+                "↑" to {
+                    val hist = activeTab.history
+                    if (hist.isNotEmpty()) {
+                        val next = if (historyCursor < 0) hist.lastIndex else (historyCursor - 1).coerceAtLeast(0)
+                        historyCursor = next
+                        input = hist[next]
                     }
-                ) {
-                    Text(cmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-            if (activeTab.running) {
+                },
+                "↓" to {
+                    val hist = activeTab.history
+                    if (hist.isNotEmpty() && historyCursor >= 0) {
+                        val next = historyCursor + 1
+                        if (next >= hist.size) { historyCursor = -1; input = "" } else { historyCursor = next; input = hist[next] }
+                    }
+                },
+                "TAB" to { input += "  " },
+                "/" to { input += "/" },
+                "-" to { input += "-" },
+                "~" to { input += "~" },
+                "|" to { input += "|" },
+                "ls -la" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "ls -la") } },
+                "pwd" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "pwd") } },
+                "clear" to { container.terminalManager.clearTab(activeTab.id) }
+            ).forEach { (label, action) ->
+                val isCtrlC = label == "CTRL+C"
                 Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.sm),
-                    color = c.errorContainer,
-                    border = BorderStroke(1.dp, c.error),
-                    modifier = Modifier.clickable { container.terminalManager.cancelRunning(activeTab.id) }
+                    shape = RoundedCornerShape(DonzyxRadii.xs),
+                    color = if (isCtrlC && activeTab.running) c.errorContainer else c.surfaceElevated,
+                    border = BorderStroke(1.dp, if (isCtrlC && activeTab.running) c.error else c.border),
+                    modifier = Modifier.clickable { action() }
                 ) {
-                    Text("Ctrl+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    Text(
+                        label,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCtrlC && activeTab.running) c.error else c.textPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
                 }
             }
             if (activeTab.id == "errors") {
                 Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.sm),
+                    shape = RoundedCornerShape(DonzyxRadii.xs),
                     color = c.accentSoft,
                     border = BorderStroke(1.dp, c.accent),
                     modifier = Modifier.clickable { onAskAi() }
                 ) {
-                    Text("Explain w/ AI", style = MaterialTheme.typography.labelSmall, color = c.accent, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    Text("Explain w/ AI", style = MaterialTheme.typography.labelSmall, color = c.accent, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
                 }
             }
         }
@@ -669,20 +965,13 @@ fun TerminalScreen(
             DonzyxTextField(
                 value = input,
                 onValueChange = { input = it },
-                label = "$ Command",
-                placeholder = "Type shell command...",
+                label = if (activeTab.running) "stdin" else "$ ${activeTab.displayPath}",
+                placeholder = if (activeTab.running) "Send input..." else "Type command (cd, python3, g++, ls...)",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitCommand() }),
                 modifier = Modifier.weight(1f)
             )
-            IconButton(
-                onClick = {
-                    val cmd = input.trim()
-                    if (cmd.isNotEmpty()) {
-                        input = ""
-                        scope.launch { container.terminalManager.executeCommand(activeTab.id, cmd) }
-                    }
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
+            IconButton(onClick = ::submitCommand, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Execute", tint = c.accent)
             }
         }

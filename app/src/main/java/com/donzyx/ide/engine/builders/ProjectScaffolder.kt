@@ -211,6 +211,38 @@ object ProjectScaffolder {
                 }
                 """.trimIndent()
             )
+            File(root, "server.js").writeText(
+                """
+                const http = require('http');
+                const fs = require('fs');
+                const path = require('path');
+
+                const PORT = Number(process.env.PORT || ${cfg.port});
+                const MIME = {
+                  '.html': 'text/html; charset=utf-8',
+                  '.css': 'text/css; charset=utf-8',
+                  '.js': 'application/javascript; charset=utf-8',
+                  '.json': 'application/json; charset=utf-8',
+                  '.svg': 'image/svg+xml',
+                  '.png': 'image/png',
+                };
+
+                http.createServer((req, res) => {
+                  const clean = (req.url || '/').split('?')[0];
+                  const target = path.join(__dirname, clean === '/' ? 'index.html' : clean);
+                  if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+                    const ext = path.extname(target).toLowerCase();
+                    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+                    fs.createReadStream(target).pipe(res);
+                  } else {
+                    res.writeHead(404, { 'Content-Type': 'text/plain' });
+                    res.end('404 Not Found: ' + clean);
+                  }
+                }).listen(PORT, '0.0.0.0', () => {
+                  console.log('[SUCCESS] Node server running on http://127.0.0.1:' + PORT);
+                });
+                """.trimIndent()
+            )
         }
 
         File(root, "README.md").writeText("# ${cfg.name}\n\nTemplate: ${cfg.template}\nLocal Port: ${cfg.port}\n")
@@ -305,7 +337,15 @@ object ProjectScaffolder {
             }
             File(srcDir, "MainActivity.$ext").writeText(code)
         }
+        File(root, "settings.gradle").writeText("rootProject.name = \"${cfg.name}\"\ninclude ':app'\n")
         File(root, "build.gradle").writeText(
+            """
+            plugins {
+                id 'com.android.application' version '8.7.3' apply false
+            }
+            """.trimIndent()
+        )
+        File(root, "app/build.gradle").writeText(
             """
             plugins { id 'com.android.application' }
             android {
@@ -321,7 +361,32 @@ object ProjectScaffolder {
             }
             """.trimIndent()
         )
-        File(root, "README.md").writeText("# ${cfg.name}\n\nPackage: ${cfg.packageId}\nLanguage: ${cfg.language}\nMode: ${cfg.buildMode}\n")
+        val ghDir = File(root, ".github/workflows").apply { mkdirs() }
+        File(ghDir, "android-build.yml").writeText(
+            """
+            name: Android APK Build
+            on:
+              workflow_dispatch:
+              push:
+                branches: [main]
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - uses: actions/setup-java@v4
+                    with:
+                      distribution: 'temurin'
+                      java-version: '17'
+                  - uses: gradle/actions/setup-gradle@v4
+                  - run: gradle assembleDebug
+                  - uses: actions/upload-artifact@v4
+                    with:
+                      name: ${slug}-debug-apk
+                      path: app/build/outputs/apk/debug/*.apk
+            """.trimIndent()
+        )
+        File(root, "README.md").writeText("# ${cfg.name}\n\nPackage: ${cfg.packageId}\nLanguage: ${cfg.language}\nMode: ${cfg.buildMode}\nCloud CI: .github/workflows/android-build.yml\n")
 
         return ProjectEntity(
             id = UUID.randomUUID().toString(),

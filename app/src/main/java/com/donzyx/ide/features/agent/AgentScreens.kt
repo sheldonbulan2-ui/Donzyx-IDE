@@ -139,7 +139,13 @@ fun AiChatScreen(
     val threadId = "default-thread"
     val messages by container.database.chatDao().observeMessages(threadId).collectAsState(initial = emptyList())
     val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
+    val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+    val allDiffs by container.database.diffSnapshotDao().observeAll().collectAsState(initial = emptyList())
     val llamaState by container.localLlama.state.collectAsState()
+    val activeProject = remember(allProjects, settings.activeProjectId) {
+        allProjects.firstOrNull { it.id == settings.activeProjectId } ?: allProjects.firstOrNull()
+    }
+    var showProjectPicker by remember { mutableStateOf(false) }
 
     var freeModels by remember { mutableStateOf<List<FreeModelEntry>>(emptyList()) }
     var localModels by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
@@ -238,24 +244,96 @@ fun AiChatScreen(
                 }
             }
 
+            val projectRoot = activeProject?.let { File(it.rootPath) }
+            val systemPrompt = withContext(Dispatchers.IO) {
+                AiAgentOrchestrator.buildChatContextPrompt(
+                    projectName = activeProject?.name,
+                    stack = activeProject?.stack,
+                    projectRoot = projectRoot,
+                    entryFile = activeProject?.entryFile
+                )
+            }
             val history = messages.takeLast(10).map { it.role to it.content } + ("user" to text)
             val res = container.aiRouter.sendChat(
-                config = AiRequestConfig(endpoint = endpoint, modelId = settings.activeModelId, apiKey = apiKey, protocol = protocol),
+                config = AiRequestConfig(
+                    endpoint = endpoint,
+                    modelId = settings.activeModelId,
+                    apiKey = apiKey,
+                    protocol = protocol,
+                    systemPrompt = systemPrompt
+                ),
                 history = history,
                 images = imagesSnapshot,
                 onStreamToken = { tok -> streamingText += tok }
             )
             sending = false
             res.onSuccess { reply ->
+                val rawReply = reply.content.ifBlank { streamingText }
+                val toolNotes = mutableListOf<String>()
+                var pendingDiffCount = 0
+                if (activeProject != null && projectRoot != null) {
+                    val calls = AiAgentOrchestrator.parseToolCalls(rawReply)
+                    calls.forEach { call ->
+                        when (call.tool) {
+                            "list_directory", "read_file" -> {
+                                val out = AiAgentOrchestrator.executeReadOnlyTool(projectRoot, call)
+                                out.onSuccess { body ->
+                                    toolNotes.add("[${call.tool} ${call.path.ifBlank { "." }}]\n${body.take(1500)}")
+                                }.onFailure { err ->
+                                    toolNotes.add("[${call.tool} ERROR]: ${err.message}")
+                                }
+                            }
+                            "write_file", "replace_in_file" -> {
+                                runCatching {
+                                    val targetFile = PathSandbox.resolveSafe(projectRoot, call.path)
+                                    val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
+                                    val proposed = if (call.tool == "write_file") call.content
+                                    else original.replace(call.target, call.replacement)
+                                    container.database.diffSnapshotDao().upsert(
+                                        DiffSnapshotEntity(
+                                            id = UUID.randomUUID().toString(),
+                                            projectId = activeProject.id,
+                                            filePath = call.path,
+                                            originalContent = original,
+                                            proposedContent = proposed,
+                                            status = "PENDING",
+                                            summary = call.summary
+                                        )
+                                    )
+                                    pendingDiffCount++
+                                }
+                            }
+                            "execute_shell" -> {
+                                if (call.command.isNotBlank()) {
+                                    val exit = container.terminalManager.executeCommand("bash", call.command, projectRoot)
+                                    toolNotes.add("[shell `${call.command}`] exit=$exit (see Terminal tab for full output)")
+                                }
+                            }
+                        }
+                    }
+                }
+                val finalContent = buildString {
+                    append(rawReply)
+                    if (toolNotes.isNotEmpty()) {
+                        append("\n\n--- Workspace Tool Output ---\n")
+                        append(toolNotes.joinToString("\n\n"))
+                    }
+                    if (pendingDiffCount > 0) {
+                        append("\n\nQueued $pendingDiffCount file edit(s) below for approval.")
+                    }
+                }
                 container.database.chatDao().upsertMessage(
                     ChatMessageEntity(
                         id = UUID.randomUUID().toString(),
                         threadId = threadId,
                         role = "assistant",
-                        content = reply.content.ifBlank { streamingText },
+                        content = finalContent,
                         thinking = reply.thinking
                     )
                 )
+                if (pendingDiffCount > 0) {
+                    onToast("AI proposed $pendingDiffCount file edit(s) for ${activeProject?.name}", false)
+                }
                 streamingText = ""
             }.onFailure { err ->
                 errorBanner = err.message ?: "Request failed"
@@ -280,6 +358,101 @@ fun AiChatScreen(
                 }
             }
         )
+
+        // Connected Project Folder Strip so Ask AI always knows the active folder!
+        Surface(
+            color = c.surface,
+            border = BorderStroke(1.dp, c.borderSubtle),
+            modifier = Modifier.fillMaxWidth().clickable { showProjectPicker = true }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.Code, contentDescription = null, tint = if (activeProject != null) c.success else c.warning, modifier = Modifier.size(16.dp))
+                Text(
+                    text = if (activeProject != null) "Connected Folder: ${activeProject.name} (${activeProject.stack} • ${activeProject.fileCount} files)"
+                    else "No project connected — tap to select or create a project",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("Switch", style = MaterialTheme.typography.labelSmall, color = c.accent)
+            }
+        }
+
+        val pendingForActive = remember(allDiffs, activeProject) {
+            allDiffs.filter { it.status == "PENDING" && (activeProject == null || it.projectId == activeProject.id) }.take(3)
+        }
+        if (pendingForActive.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                pendingForActive.forEach { snap ->
+                    val proj = allProjects.firstOrNull { it.id == snap.projectId } ?: activeProject
+                    DonzyxCard(highlighted = true, modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Proposed edit: ${snap.filePath}", style = MaterialTheme.typography.labelMedium, color = c.textPrimary)
+                                if (snap.summary.isNotBlank()) Text(snap.summary, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                            }
+                            TextButton(onClick = { onNavigate(Routes.diffViewer(snap.id)) }) { Text("Diff", color = c.info) }
+                            TextButton(onClick = {
+                                if (proj != null) {
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            AiAgentOrchestrator.applyFileWrite(File(proj.rootPath), snap.filePath, snap.proposedContent)
+                                        }
+                                        res.onSuccess { count ->
+                                            container.database.diffSnapshotDao().updateStatus(snap.id, "APPLIED")
+                                            container.database.projectDao().upsert(proj.copy(fileCount = count, lastOpenedMs = System.currentTimeMillis()))
+                                            onToast("Applied ${snap.filePath} to ${proj.name}", false)
+                                        }.onFailure { err ->
+                                            onToast("Apply failed: ${err.message}", true)
+                                        }
+                                    }
+                                }
+                            }) { Text("Apply", color = c.success) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showProjectPicker) {
+            AlertDialog(
+                onDismissRequest = { showProjectPicker = false },
+                title = { Text("Connect Project Folder") },
+                text = {
+                    if (allProjects.isEmpty()) {
+                        Text("No projects yet. Create a Web, APK, Python, or C++ project first.")
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            allProjects.forEach { p ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        scope.launch { container.settingsStore.setActiveProject(p.id) }
+                                        showProjectPicker = false
+                                        onToast("AI connected to ${p.name}", false)
+                                    }.padding(vertical = 8.dp)
+                                ) {
+                                    RadioButton(selected = p.id == activeProject?.id, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(p.name, style = MaterialTheme.typography.titleSmall)
+                                        Text("${p.stack} • ${p.fileCount} files", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showProjectPicker = false }) { Text("Close") } }
+            )
+        }
 
         errorBanner?.let {
             DonzyxErrorBanner(
@@ -596,28 +769,50 @@ fun AiAgentScreen(
             res.onSuccess { reply ->
                 val calls = AiAgentOrchestrator.parseToolCalls(reply.content)
                 var createdDiffs = 0
+                val toolOutputs = mutableListOf<String>()
                 calls.forEach { call ->
-                    if (call.tool == "write_file" || call.tool == "replace_in_file") {
-                        runCatching {
-                            val targetFile = PathSandbox.resolveSafe(root, call.path)
-                            val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
-                            val proposed = if (call.tool == "write_file") call.content else original.replace(call.target, call.replacement)
-                            container.database.diffSnapshotDao().upsert(
-                                DiffSnapshotEntity(
-                                    id = UUID.randomUUID().toString(),
-                                    projectId = proj.id,
-                                    filePath = call.path,
-                                    originalContent = original,
-                                    proposedContent = proposed,
-                                    status = "PENDING",
-                                    summary = call.summary
+                    when (call.tool) {
+                        "list_directory", "read_file" -> {
+                            AiAgentOrchestrator.executeReadOnlyTool(root, call)
+                                .onSuccess { toolOutputs.add("[${call.tool} ${call.path}]\n${it.take(800)}") }
+                                .onFailure { toolOutputs.add("[${call.tool} ERROR] ${it.message}") }
+                        }
+                        "write_file", "replace_in_file" -> {
+                            runCatching {
+                                val targetFile = PathSandbox.resolveSafe(root, call.path)
+                                val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
+                                val proposed = if (call.tool == "write_file") call.content else original.replace(call.target, call.replacement)
+                                container.database.diffSnapshotDao().upsert(
+                                    DiffSnapshotEntity(
+                                        id = UUID.randomUUID().toString(),
+                                        projectId = proj.id,
+                                        filePath = call.path,
+                                        originalContent = original,
+                                        proposedContent = proposed,
+                                        status = "PENDING",
+                                        summary = call.summary
+                                    )
                                 )
-                            )
-                            createdDiffs++
+                                createdDiffs++
+                            }
+                        }
+                        "execute_shell" -> {
+                            if (call.command.isNotBlank()) {
+                                val exit = container.terminalManager.executeCommand("bash", call.command, root)
+                                toolOutputs.add("[shell `${call.command}`] exit=$exit")
+                            }
                         }
                     }
                 }
-                agentLog = "Parsed ${calls.size} tool call(s); created $createdDiffs pending diff snapshot(s).\n\n${reply.content.take(500)}"
+                agentLog = buildString {
+                    appendLine("Parsed ${calls.size} tool call(s); created $createdDiffs pending diff snapshot(s).")
+                    if (toolOutputs.isNotEmpty()) {
+                        appendLine()
+                        appendLine(toolOutputs.joinToString("\n\n"))
+                    }
+                    appendLine()
+                    append(reply.content.take(500))
+                }
                 if (createdDiffs > 0) onToast("Generated $createdDiffs diff snapshot(s) for review", false)
             }.onFailure { err ->
                 agentLog = "Agent error: ${err.message}"

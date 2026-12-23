@@ -321,7 +321,7 @@ fun InstallLogsScreen(
                     val fg = when (entry.level) {
                         LogLevel.ERROR, LogLevel.FATAL -> c.error
                         LogLevel.WARNING -> c.warning
-                        LogLevel.INFO -> if (entry.category == "OK") c.success else Color(0xFF93C5FD)
+                        LogLevel.INFO -> if (entry.category == "OK") c.success else c.info
                         LogLevel.DEBUG -> c.textMuted
                     }
                     Text(

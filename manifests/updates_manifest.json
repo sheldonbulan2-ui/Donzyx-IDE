@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.0.1-stable",
-  "latestVersionCode": 1101,
+  "latestVersion": "2.1.0-stable",
+  "latestVersionCode": 1110,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.0.1-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.1.0-debug.apk",
   "changelog": [
-    "Simplified onboarding Permissions screen: removed Notifications, Camera & Photos, and Microphone (now just-in-time when features are used)",
-    "Made onboarding permissions strictly optional — users can always tap Continue even with toggles off",
-    "Includes full TiDB Cloud Postgres Auth, 6-digit anytime Email OTP, Forgot Password, Google OAuth & Cloudflare Free AI Relay (100k tokens/day)"
+    "Termux-style Terminal: auto-detects verified PRoot RootFS, persistent cd across commands, live stdin (Python input()), history arrows, extra-keys bar, font zoom",
+    "Light/Dark/OLED Code Editor fix: crisp white canvas in Light mode with real multi-language syntax highlighting (Python, C/C++, Web/PHP, Kotlin/Java, Bash) and high-contrast Termux colors",
+    "Ask AI & Agent connected directly to active project folder (tree + entry preview + inline Diff/Apply cards); real PHP/Node PRoot servers, C++ compile & run, and GitHub Actions APK Cloud Build status"
   ]
 }

@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.BufferedWriter
 import java.io.File
+import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,36 +28,48 @@ data class TerminalTab(
     val id: String,
     val title: String,
     val workingDir: String,
+    val displayPath: String = "~/projects",
     val lines: List<TerminalLine>,
+    val history: List<String> = emptyList(),
     val running: Boolean = false,
     val lastExitCode: Int? = null,
     val phantomKilled: Boolean = false,
-    val usingPRoot: Boolean = false
+    val usingPRoot: Boolean = false,
+    val distroName: String = "android-sh"
 )
 
 /**
- * Real interactive process executor running commands inside PRoot Linux RootFS
- * when installed & verified, or Android /system/bin/sh otherwise.
- * Supports Ctrl+C (destroy active Process), ANSI stripping, and bounded scrollback.
+ * Termux-style real interactive process executor running commands inside a verified
+ * PRoot Linux RootFS (auto-detected) or Android /system/bin/sh when RootFS is absent.
+ *
+ * Features:
+ * - Persistent working directory across commands (`cd` actually persists via sentinel)
+ * - Live stdin forwarding (`sendInput`) for interactive scripts (e.g., Python `input()`)
+ * - Per-tab command history (arrow ↑/↓ support)
+ * - Auto-detection of verified distro (`findVerifiedDistroId`) so Python/GCC/Node/PHP always find PRoot
+ * - ANSI escape stripping, Ctrl+C (SIGKILL), Phantom Process Killer (137) detection
  */
 class PtySessionManager(
     private val defaultWorkingDir: File,
     private val prootRuntime: PRootRuntime? = null
 ) {
-    private val ansiRegex = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
-    private val maxLines = 800
+    private val ansiRegex = Regex("""\u001B\[[0-9;?]*[A-Za-z]""")
+    private val pwdMarker = "__DONZYX_PWD__:"
+    private val maxLines = 1200
+    private val maxHistory = 100
+
     private val activeProcesses = ConcurrentHashMap<String, Process>()
+    private val activeWriters = ConcurrentHashMap<String, BufferedWriter>()
 
     @Volatile
     var activeDistroId: String = "ubuntu-24.04"
 
     private val initialTabs = listOf(
-        createTab("bash", "bash (Linux)", defaultWorkingDir.absolutePath),
-        createTab("opencode", "OpenCode CLI", defaultWorkingDir.absolutePath),
-        createTab("python", "Python REPL", defaultWorkingDir.absolutePath),
-        createTab("cpp", "GCC/CMake", defaultWorkingDir.absolutePath),
-        createTab("php", "PHP Server", defaultWorkingDir.absolutePath),
-        createTab("errors", "Error Logs", defaultWorkingDir.absolutePath)
+        createTab("bash", "bash", defaultWorkingDir.absolutePath),
+        createTab("python", "Python", defaultWorkingDir.absolutePath),
+        createTab("cpp", "C++", defaultWorkingDir.absolutePath),
+        createTab("web", "Web/PHP", defaultWorkingDir.absolutePath),
+        createTab("errors", "Logs", defaultWorkingDir.absolutePath)
     )
 
     private val _tabs = MutableStateFlow(initialTabs)
@@ -63,6 +77,9 @@ class PtySessionManager(
 
     private val _activeTabId = MutableStateFlow("bash")
     val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
+
+    fun resolvedDistroId(): String? =
+        prootRuntime?.takeIf { it.isProotBinaryReady() }?.findVerifiedDistroId(activeDistroId)
 
     fun selectTab(tabId: String) {
         _activeTabId.value = tabId
@@ -74,15 +91,49 @@ class PtySessionManager(
         _activeTabId.value = tab.id
     }
 
+    fun closeTab(tabId: String) {
+        if (_tabs.value.size <= 1) return
+        cancelRunning(tabId)
+        val remaining = _tabs.value.filterNot { it.id == tabId }
+        _tabs.value = remaining
+        if (_activeTabId.value == tabId) {
+            _activeTabId.value = remaining.first().id
+        }
+    }
+
     fun clearTab(tabId: String) {
         updateTab(tabId) { it.copy(lines = emptyList(), phantomKilled = false) }
     }
 
+    fun setTabWorkingDir(tabId: String, dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
+        updateTab(tabId) {
+            it.copy(
+                workingDir = dir.absolutePath,
+                displayPath = formatDisplayPath(dir)
+            )
+        }
+    }
+
     fun cancelRunning(tabId: String) {
+        activeWriters.remove(tabId)?.let { runCatching { it.close() } }
         activeProcesses.remove(tabId)?.let { proc ->
             runCatching { proc.destroyForcibly() }
-            appendLine(tabId, "^C (process terminated)", TerminalLineKind.WARNING)
+            appendLine(tabId, "^C (terminated)", TerminalLineKind.WARNING)
             updateTab(tabId) { it.copy(running = false) }
+        }
+    }
+
+    suspend fun sendInput(tabId: String, text: String): Boolean = withContext(Dispatchers.IO) {
+        val writer = activeWriters[tabId] ?: return@withContext false
+        runCatching {
+            writer.write(text)
+            writer.newLine()
+            writer.flush()
+            appendLine(tabId, text, TerminalLineKind.OUTPUT)
+            true
+        }.getOrElse {
+            false
         }
     }
 
@@ -100,47 +151,90 @@ class PtySessionManager(
     ): Int = withContext(Dispatchers.IO) {
         val command = rawCommand.trim()
         if (command.isEmpty()) return@withContext 0
-        if (command == "clear") {
+
+        // Record history
+        updateTab(tabId) { tab ->
+            val nextHist = if (tab.history.lastOrNull() == command) tab.history
+            else (tab.history + command).takeLast(maxHistory)
+            tab.copy(history = nextHist)
+        }
+
+        if (command == "clear" || command == "cls") {
             clearTab(tabId)
             return@withContext 0
         }
 
-        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return@withContext -1
-        val hostCwd = (overrideDir ?: File(tab.workingDir)).let { if (it.exists()) it else defaultWorkingDir }
-        val usePRoot = prootRuntime != null &&
-            prootRuntime.isProotBinaryReady() &&
-            prootRuntime.isRootFsVerified(activeDistroId)
+        // If a process is already running in this tab (e.g. Python input()), forward as stdin!
+        if (activeWriters.containsKey(tabId)) {
+            sendInput(tabId, rawCommand)
+            return@withContext 0
+        }
 
-        val promptPrefix = if (usePRoot) "root@$activeDistroId:~$" else "$"
-        appendLine(tabId, "$promptPrefix $command", TerminalLineKind.PROMPT)
-        updateTab(tabId) { it.copy(running = true, usingPRoot = usePRoot) }
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return@withContext -1
+        val hostCwd = (overrideDir ?: File(tab.workingDir)).let { if (it.exists() && it.isDirectory) it else defaultWorkingDir }
+        val verifiedDistro = resolvedDistroId()
+        val usePRoot = verifiedDistro != null
+
+        if (overrideDir != null && overrideDir.exists() && overrideDir.isDirectory) {
+            updateTab(tabId) { it.copy(workingDir = overrideDir.absolutePath, displayPath = formatDisplayPath(overrideDir)) }
+        }
+
+        val promptLabel = if (usePRoot) {
+            "donzyx@$verifiedDistro:${formatDisplayPath(hostCwd)}$"
+        } else {
+            "android:${formatDisplayPath(hostCwd)}$"
+        }
+        appendLine(tabId, "$promptLabel $command", TerminalLineKind.PROMPT)
+        updateTab(tabId) {
+            it.copy(
+                running = true,
+                usingPRoot = usePRoot,
+                distroName = verifiedDistro ?: "android-sh"
+            )
+        }
+
+        val wrappedCmd = """
+            $command
+            __dz_ec=${'$'}?
+            printf '\n$pwdMarker%s\n' "${'$'}PWD"
+            exit ${'$'}__dz_ec
+        """.trimIndent()
 
         val exitCode = try {
-            val pb = if (usePRoot) {
-                val relToWorkspace = runCatching {
-                    hostCwd.canonicalFile.relativeTo(prootRuntime!!.workspaceRoot.canonicalFile).path.replace('\\', '/')
-                }.getOrDefault("projects")
-                val guestDir = if (relToWorkspace.startsWith("..")) "/workspace/projects" else "/workspace/$relToWorkspace"
-                prootRuntime!!.buildPRootProcess(activeDistroId, command, guestDir)
+            val pb = if (usePRoot && verifiedDistro != null) {
+                activeDistroId = verifiedDistro
+                val guestDir = hostToGuestDir(hostCwd)
+                prootRuntime!!.buildPRootProcess(verifiedDistro, wrappedCmd, guestDir)
             } else {
-                ProcessBuilder("/system/bin/sh", "-c", command)
+                ProcessBuilder("/system/bin/sh", "-c", wrappedCmd)
                     .directory(hostCwd)
                     .redirectErrorStream(true).apply {
                         environment()["HOME"] = defaultWorkingDir.absolutePath
+                        environment()["TERM"] = "xterm-256color"
                     }
             }
             val process = pb.start()
             activeProcesses[tabId] = process
+            activeWriters[tabId] = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
+
             process.inputStream.bufferedReader().useLines { lines ->
                 lines.forEach { raw ->
                     val clean = stripAnsi(raw)
-                    val kind = when {
-                        clean.contains("error", ignoreCase = true) || clean.contains("not found", ignoreCase = true) -> TerminalLineKind.ERROR
-                        clean.contains("warn", ignoreCase = true) -> TerminalLineKind.WARNING
-                        clean.contains("[SUCCESS]", ignoreCase = true) -> TerminalLineKind.SUCCESS
-                        else -> TerminalLineKind.OUTPUT
+                    if (clean.startsWith(pwdMarker)) {
+                        val reported = clean.removePrefix(pwdMarker).trim()
+                        val updatedHost = if (usePRoot) guestToHostDir(reported) else File(reported)
+                        if (updatedHost != null && updatedHost.exists() && updatedHost.isDirectory) {
+                            updateTab(tabId) {
+                                it.copy(
+                                    workingDir = updatedHost.absolutePath,
+                                    displayPath = formatDisplayPath(updatedHost)
+                                )
+                            }
+                        }
+                    } else if (clean.isNotEmpty()) {
+                        val kind = classifyLine(clean)
+                        appendLine(tabId, clean, kind)
                     }
-                    appendLine(tabId, clean, kind)
                 }
             }
             process.waitFor()
@@ -149,32 +243,104 @@ class PtySessionManager(
             DonzyxLogger.error("TERM", "Command failed: $command", e)
             -1
         } finally {
+            activeWriters.remove(tabId)?.let { runCatching { it.close() } }
             activeProcesses.remove(tabId)
         }
 
-        val killedByPhantom = exitCode == 137
-        if (killedByPhantom) {
-            appendLine(tabId, "Process terminated with exit 137 (SIGKILL / Android Phantom Process Killer possible).", TerminalLineKind.ERROR)
+        if (exitCode == 127) {
+            if (!usePRoot) {
+                appendLine(
+                    tabId,
+                    "Tip: Linux RootFS is not installed yet. Go to Setup > Linux Environment to install Ubuntu/Debian/Alpine for python3, gcc, node, php & git.",
+                    TerminalLineKind.WARNING
+                )
+            } else if (command.contains("g++") || command.contains("cmake")) {
+                val fixCmd = if (prootRuntime!!.isMuslDistro(verifiedDistro!!)) {
+                    "apk add --no-cache gcc g++ musl-dev make cmake"
+                } else {
+                    "apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev make cmake"
+                }
+                appendLine(tabId, "Tip: C++ compiler missing. Install with: $fixCmd", TerminalLineKind.WARNING)
+            }
+        } else if (exitCode == 137) {
+            appendLine(
+                tabId,
+                "Process killed (exit 137 / SIGKILL). On Android 12+, disable Phantom Process Killer or close background apps.",
+                TerminalLineKind.ERROR
+            )
         }
+
         updateTab(tabId) {
-            it.copy(running = false, lastExitCode = exitCode, phantomKilled = killedByPhantom)
+            it.copy(
+                running = false,
+                lastExitCode = exitCode,
+                phantomKilled = exitCode == 137
+            )
         }
         exitCode
     }
 
+    private fun hostToGuestDir(hostDir: File): String {
+        val ws = prootRuntime?.workspaceRoot ?: return "/workspace/projects"
+        val rel = runCatching {
+            hostDir.canonicalFile.relativeTo(ws.canonicalFile).path.replace('\\', '/')
+        }.getOrDefault("projects")
+        return when {
+            rel.isEmpty() || rel == "." -> "/workspace"
+            rel.startsWith("..") -> "/workspace/projects"
+            else -> "/workspace/$rel"
+        }
+    }
+
+    private fun guestToHostDir(guestPath: String): File? {
+        val ws = prootRuntime?.workspaceRoot ?: return null
+        return when {
+            guestPath == "/workspace" || guestPath == "/workspace/" -> ws
+            guestPath.startsWith("/workspace/") -> File(ws, guestPath.removePrefix("/workspace/"))
+            guestPath == "/root" -> ws
+            else -> null
+        }
+    }
+
+    private fun formatDisplayPath(dir: File): String {
+        val base = defaultWorkingDir
+        val rel = runCatching {
+            dir.canonicalFile.relativeTo(base.canonicalFile).path.replace('\\', '/')
+        }.getOrDefault("")
+        return when {
+            rel.isEmpty() || rel == "." -> "~/projects"
+            rel.startsWith("..") -> dir.name.ifBlank { "/" }
+            else -> "~/projects/$rel"
+        }
+    }
+
+    private fun classifyLine(line: String): TerminalLineKind = when {
+        line.contains("Traceback (most recent call last)", true) -> TerminalLineKind.ERROR
+        line.contains("SyntaxError", true) || line.contains("Error:", true) || line.contains("fatal:", true) -> TerminalLineKind.ERROR
+        line.contains("not found", true) || line.contains("inaccessible", true) -> TerminalLineKind.ERROR
+        line.contains("warning:", true) || line.contains("warn", true) -> TerminalLineKind.WARNING
+        line.contains("[SUCCESS]", true) -> TerminalLineKind.SUCCESS
+        else -> TerminalLineKind.OUTPUT
+    }
+
     private fun createTab(id: String, title: String, dir: String): TerminalTab {
-        val ready = prootRuntime?.isRootFsVerified(activeDistroId) == true
+        val verified = resolvedDistroId()
         return TerminalTab(
             id = id,
             title = title,
             workingDir = dir,
-            usingPRoot = ready,
+            displayPath = formatDisplayPath(File(dir)),
+            usingPRoot = verified != null,
+            distroName = verified ?: "android-sh",
             lines = listOf(
-                TerminalLine(text = "Donzyx Terminal ($title)", kind = TerminalLineKind.INFO),
                 TerminalLine(
-                    text = if (ready) "PRoot Linux RootFS ($activeDistroId) verified and active."
-                    else "Linux RootFS not installed yet — using Android /system/bin/sh. Install Linux in Setup > Environment.",
-                    kind = if (ready) TerminalLineKind.SUCCESS else TerminalLineKind.WARNING
+                    text = if (verified != null) "Donzyx Termux Shell • PRoot Linux ($verified) ready"
+                    else "Donzyx Shell • Android /system/bin/sh (install Linux RootFS for python3/g++/node/php)",
+                    kind = if (verified != null) TerminalLineKind.SUCCESS else TerminalLineKind.WARNING
+                ),
+                TerminalLine(
+                    text = "Tip: `cd` persists across commands • Type `help` or use soft keys below.",
+                    kind = TerminalLineKind.INFO
                 )
             )
         )

@@ -91,6 +91,30 @@ class PRootRuntime(
         return marker.exists() && sh.exists()
     }
 
+    /**
+     * Resolves any actually installed & verified RootFS on disk (prefers [preferredId]),
+     * preventing silent fallback to Android /system/bin/sh when a different distro is installed.
+     */
+    fun findVerifiedDistroId(preferredId: String? = null): String? {
+        if (!preferredId.isNullOrBlank() && isRootFsVerified(preferredId)) return preferredId
+        val candidates = listOf("ubuntu-24.04", "debian-12", "alpine-3.20")
+        candidates.firstOrNull { isRootFsVerified(it) }?.let { return it }
+        return rootfsBaseDir.listFiles().orEmpty()
+            .firstOrNull { it.isDirectory && isRootFsVerified(it.name) }
+            ?.name
+    }
+
+    fun isMuslDistro(distroId: String): Boolean =
+        distroId.contains("alpine", ignoreCase = true) ||
+            File(rootFsDirFor(distroId), "sbin/apk").exists()
+
+    fun hasGuestBinary(distroId: String, binaryName: String): Boolean {
+        if (!isProotBinaryReady() || !isRootFsVerified(distroId)) return false
+        val root = rootFsDirFor(distroId)
+        val paths = listOf("usr/local/bin", "usr/bin", "bin", "usr/sbin", "sbin")
+        return paths.any { File(root, "$it/$binaryName").exists() }
+    }
+
     fun isArm64Device(): Boolean =
         Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
 

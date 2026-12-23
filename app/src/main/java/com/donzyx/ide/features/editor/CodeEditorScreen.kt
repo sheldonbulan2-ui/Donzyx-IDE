@@ -128,7 +128,7 @@ fun CodeEditorScreen(
         }
     }
 
-    // Load file into Sora Editor on tab switch
+    // Load file + apply matching syntax highlighter into Sora Editor on tab switch
     LaunchedEffect(activeTab, rootDir) {
         val editor = editorRef.value ?: return@LaunchedEffect
         if (activeTab.isBlank()) return@LaunchedEffect
@@ -138,6 +138,7 @@ fun CodeEditorScreen(
                 if (f.exists() && f.isFile) f.readText(Charsets.UTF_8) else ""
             }.getOrDefault("")
         }
+        editor.setEditorLanguage(DonzyxSyntaxLanguage(activeTab.substringAfterLast('.', "")))
         editor.setText(text)
         dirty = false
     }
@@ -429,14 +430,46 @@ fun CodeEditorScreen(
 
 private fun buildSoraScheme(c: com.donzyx.ide.core.ui.theme.DonzyxColorPalette): EditorColorScheme =
     EditorColorScheme().apply {
-        setColor(EditorColorScheme.WHOLE_BACKGROUND, c.terminalBackground.toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, c.terminalBackground.toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER, c.textMuted.toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER_CURRENT, c.accent.toArgb())
-        setColor(EditorColorScheme.TEXT_NORMAL, c.textPrimary.toArgb())
-        setColor(EditorColorScheme.CURRENT_LINE, c.surfaceElevated.copy(alpha = 0.6f).toArgb())
-        setColor(EditorColorScheme.SELECTION_INSERT, c.accent.toArgb())
-        setColor(EditorColorScheme.SELECTION_HANDLE, c.accent.toArgb())
-        setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, c.accent.copy(alpha = 0.35f).toArgb())
-        setColor(EditorColorScheme.LINE_DIVIDER, c.borderSubtle.toArgb())
+        if (c.isDark) {
+            val bg = c.background.toArgb()
+            val gutter = c.surface.toArgb()
+            setColor(EditorColorScheme.WHOLE_BACKGROUND, bg)
+            setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, gutter)
+            setColor(EditorColorScheme.LINE_NUMBER, Color(0xFF64748B).toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER_CURRENT, c.accent.toArgb())
+            setColor(EditorColorScheme.LINE_DIVIDER, Color(0xFF1E293B).toArgb())
+            setColor(EditorColorScheme.CURRENT_LINE, Color(0xFF1E293B).copy(alpha = 0.55f).toArgb())
+            setColor(EditorColorScheme.TEXT_NORMAL, Color(0xFFE2E8F0).toArgb())
+            setColor(EditorColorScheme.KEYWORD, Color(0xFFC084FC).toArgb())
+            setColor(EditorColorScheme.LITERAL, Color(0xFF4ADE80).toArgb())
+            setColor(EditorColorScheme.IDENTIFIER_VAR, Color(0xFFFBBF24).toArgb())
+            setColor(EditorColorScheme.COMMENT, Color(0xFF64748B).toArgb())
+            setColor(EditorColorScheme.FUNCTION_NAME, Color(0xFF38BDF8).toArgb())
+            setColor(EditorColorScheme.OPERATOR, Color(0xFFFB7185).toArgb())
+            setColor(EditorColorScheme.ANNOTATION, Color(0xFF22D3EE).toArgb())
+            setColor(EditorColorScheme.IDENTIFIER_NAME, Color(0xFFE2E8F0).toArgb())
+            setColor(EditorColorScheme.SELECTION_INSERT, c.accent.toArgb())
+            setColor(EditorColorScheme.SELECTION_HANDLE, c.accent.toArgb())
+            setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, c.accent.copy(alpha = 0.35f).toArgb())
+        } else {
+            // Crisp high-contrast Light Mode palette (no dark-on-dark invisible code!)
+            setColor(EditorColorScheme.WHOLE_BACKGROUND, Color(0xFFFFFFFF).toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, Color(0xFFF8FAFC).toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER, Color(0xFF64748B).toArgb())
+            setColor(EditorColorScheme.LINE_NUMBER_CURRENT, c.accent.toArgb())
+            setColor(EditorColorScheme.LINE_DIVIDER, Color(0xFFE2E8F0).toArgb())
+            setColor(EditorColorScheme.CURRENT_LINE, Color(0xFFEEF2FF).toArgb())
+            setColor(EditorColorScheme.TEXT_NORMAL, Color(0xFF0F172A).toArgb())
+            setColor(EditorColorScheme.KEYWORD, Color(0xFF7C3AED).toArgb())
+            setColor(EditorColorScheme.LITERAL, Color(0xFF047857).toArgb())
+            setColor(EditorColorScheme.IDENTIFIER_VAR, Color(0xFFB45309).toArgb())
+            setColor(EditorColorScheme.COMMENT, Color(0xFF64748B).toArgb())
+            setColor(EditorColorScheme.FUNCTION_NAME, Color(0xFF0369A1).toArgb())
+            setColor(EditorColorScheme.OPERATOR, Color(0xFFDC2626).toArgb())
+            setColor(EditorColorScheme.ANNOTATION, Color(0xFF0E7490).toArgb())
+            setColor(EditorColorScheme.IDENTIFIER_NAME, Color(0xFF0F172A).toArgb())
+            setColor(EditorColorScheme.SELECTION_INSERT, c.accent.toArgb())
+            setColor(EditorColorScheme.SELECTION_HANDLE, c.accent.toArgb())
+            setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, c.accent.copy(alpha = 0.22f).toArgb())
+        }
     }

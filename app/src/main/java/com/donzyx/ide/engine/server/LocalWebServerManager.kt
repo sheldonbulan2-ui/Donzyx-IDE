@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import com.donzyx.ide.core.logging.DonzyxLogger
 import com.donzyx.ide.core.security.PathSandbox
+import com.donzyx.ide.engine.proot.PRootRuntime
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.CoroutineScope
@@ -15,10 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -32,6 +35,7 @@ data class LocalServerStatus(
     val lanIp: String = "127.0.0.1",
     val requestCount: Int = 0,
     val lastError: String? = null,
+    val modeLabel: String = "Stopped",
     val phpEnabled: Boolean = false,
     val sqliteEnabled: Boolean = true,
     val nodeEnabled: Boolean = false,
@@ -42,18 +46,127 @@ data class LocalServerStatus(
 }
 
 /**
- * Real embedded HTTP/1.1 preview server serving files from a project root on
- * 127.0.0.1:<port> (and local Wi-Fi interfaces) with PathSandbox protection,
- * request telemetry, and ZXing LAN QR code generation.
+ * Real Local Web Server supporting:
+ * 1) Real PHP Built-in Server (`php -S 0.0.0.0:<port>`) inside PRoot when enabled & installed
+ * 2) Real Node.js HTTP Server (`node server.js`) inside PRoot when enabled & installed
+ * 3) Real embedded HTTP/1.1 preview server (`ServerSocket`) with PathSandbox protection & QR LAN sharing
  */
 class LocalWebServerManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var runtimeProcess: Process? = null
+    private var runtimeLogJob: Job? = null
     private val reqCounter = AtomicInteger(0)
 
     private val _status = MutableStateFlow(LocalServerStatus(lanIp = detectLanIp()))
     val status: StateFlow<LocalServerStatus> = _status.asStateFlow()
+
+    suspend fun startWithRuntime(
+        prootRuntime: PRootRuntime,
+        rootDir: File,
+        port: Int,
+        preferredDistroId: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        stop()
+        if (port !in 1024..65535) {
+            return@withContext Result.failure(IllegalArgumentException("Port must be between 1024 and 65535"))
+        }
+        if (!rootDir.exists()) rootDir.mkdirs()
+
+        val current = _status.value
+        val distro = prootRuntime.takeIf { it.isProotBinaryReady() }?.findVerifiedDistroId(preferredDistroId)
+
+        // 1. Real PHP Built-in Server inside PRoot
+        if (current.phpEnabled && distro != null && (prootRuntime.hasGuestBinary(distro, "php") || prootRuntime.hasGuestBinary(distro, "php82"))) {
+            val phpBin = if (prootRuntime.hasGuestBinary(distro, "php")) "php" else "php82"
+            val guestDir = hostToGuestDir(prootRuntime, rootDir)
+            val cmd = "$phpBin -S 0.0.0.0:$port -t \"$guestDir\""
+            val started = startPRootProcess(prootRuntime, distro, guestDir, cmd, port, rootDir, "PHP 8 (PRoot • $distro)")
+            if (started.isSuccess) return@withContext started
+            DonzyxLogger.warn("SRV", "PRoot PHP server failed (${started.exceptionOrNull()?.message}); falling back to embedded HTTP")
+        }
+
+        // 2. Real Node.js HTTP server inside PRoot
+        if (current.nodeEnabled && distro != null && prootRuntime.hasGuestBinary(distro, "node") && File(rootDir, "server.js").exists()) {
+            val guestDir = hostToGuestDir(prootRuntime, rootDir)
+            val cmd = "PORT=$port node server.js"
+            val started = startPRootProcess(prootRuntime, distro, guestDir, cmd, port, rootDir, "Node.js (PRoot • $distro)")
+            if (started.isSuccess) return@withContext started
+            DonzyxLogger.warn("SRV", "PRoot Node server failed (${started.exceptionOrNull()?.message}); falling back to embedded HTTP")
+        }
+
+        // 3. Real embedded HTTP/1.1 preview server
+        start(rootDir, port)
+    }
+
+    private fun startPRootProcess(
+        prootRuntime: PRootRuntime,
+        distro: String,
+        guestDir: String,
+        command: String,
+        port: Int,
+        rootDir: File,
+        label: String
+    ): Result<Unit> = runCatching {
+        val pb = prootRuntime.buildPRootProcess(distro, command, guestDir)
+        val proc = pb.start()
+        runtimeProcess = proc
+        runtimeLogJob = scope.launch {
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        DonzyxLogger.info("SRV", line)
+                        if (line.contains("GET ") || line.contains("POST ")) {
+                            val c = reqCounter.incrementAndGet()
+                            _status.value = _status.value.copy(requestCount = c)
+                        }
+                    }
+                }
+            }
+        }
+        // Verify port actually binds on 127.0.0.1:<port> (up to 4s)
+        var bound = false
+        for (attempt in 0 until 20) {
+            if (!proc.isAlive) break
+            val ok = runCatching {
+                Socket().use { s -> s.connect(InetSocketAddress("127.0.0.1", port), 150) }
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                bound = true
+                break
+            }
+            Thread.sleep(200L)
+        }
+        check(bound) { "$label did not bind port $port within 4s" }
+        _status.value = _status.value.copy(
+            running = true,
+            port = port,
+            rootDir = rootDir.absolutePath,
+            lanIp = detectLanIp(),
+            requestCount = 0,
+            lastError = null,
+            modeLabel = label
+        )
+        DonzyxLogger.info("SRV", "$label listening on http://127.0.0.1:$port")
+    }.onFailure {
+        runCatching { runtimeProcess?.destroyForcibly() }
+        runtimeProcess = null
+        runtimeLogJob?.cancel()
+        runtimeLogJob = null
+    }
+
+    private fun hostToGuestDir(prootRuntime: PRootRuntime, hostDir: File): String {
+        val rel = runCatching {
+            hostDir.canonicalFile.relativeTo(prootRuntime.workspaceRoot.canonicalFile).path.replace('\\', '/')
+        }.getOrDefault("projects")
+        return when {
+            rel.isEmpty() || rel == "." -> "/workspace"
+            rel.startsWith("..") -> "/workspace/projects"
+            else -> "/workspace/$rel"
+        }
+    }
 
     fun start(rootDir: File, port: Int): Result<Unit> {
         stop()
@@ -71,9 +184,10 @@ class LocalWebServerManager {
                 rootDir = rootDir.absolutePath,
                 lanIp = lan,
                 requestCount = 0,
-                lastError = null
+                lastError = null,
+                modeLabel = "Embedded HTTP/1.1"
             )
-            DonzyxLogger.info("SRV", "Local HTTP server started on http://127.0.0.1:$port (root=${rootDir.name})")
+            DonzyxLogger.info("SRV", "Embedded HTTP server started on http://127.0.0.1:$port (root=${rootDir.name})")
 
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
@@ -89,7 +203,11 @@ class LocalWebServerManager {
                 }
             }
         }.onFailure { err ->
-            _status.value = _status.value.copy(running = false, lastError = err.message ?: "Failed to bind port $port")
+            _status.value = _status.value.copy(
+                running = false,
+                modeLabel = "Stopped",
+                lastError = err.message ?: "Failed to bind port $port"
+            )
             DonzyxLogger.error("SRV", "Failed to start server on port $port", err)
         }
     }
@@ -97,12 +215,16 @@ class LocalWebServerManager {
     fun stop() {
         acceptJob?.cancel()
         acceptJob = null
+        runtimeLogJob?.cancel()
+        runtimeLogJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { runtimeProcess?.destroyForcibly() }
+        runtimeProcess = null
         if (_status.value.running) {
-            DonzyxLogger.info("SRV", "Local HTTP server stopped")
+            DonzyxLogger.info("SRV", "Local server stopped")
         }
-        _status.value = _status.value.copy(running = false)
+        _status.value = _status.value.copy(running = false, modeLabel = "Stopped")
     }
 
     fun togglePhp(enabled: Boolean) { _status.value = _status.value.copy(phpEnabled = enabled) }
@@ -137,7 +259,6 @@ class LocalWebServerManager {
                         }
                     }
 
-                // Consume headers
                 while (true) {
                     val line = reader.readLine()
                     if (line.isNullOrEmpty()) break
@@ -160,9 +281,8 @@ class LocalWebServerManager {
                 }
 
                 val bytes = if (target.extension.equals("php", ignoreCase = true)) {
-                    // Strip simple <?php ... ?> blocks for safe static preview when PRoot PHP binary is absent
                     val raw = target.readText()
-                    val previewNote = "<!-- Rendered by Donzyx embedded HTTP server; enable PRoot PHP for dynamic PHP execution -->\n"
+                    val previewNote = "<!-- Static preview: toggle PHP Built-in Server (PRoot) for live PHP execution -->\n"
                     val cleaned = raw.replace(Regex("""<\?php[\s\S]*?\?>"""), "")
                     (previewNote + cleaned).toByteArray(Charsets.UTF_8)
                 } else {
