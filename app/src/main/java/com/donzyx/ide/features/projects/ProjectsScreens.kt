@@ -204,6 +204,13 @@ fun ConfigureWebProjectScreen(
                         WebScaffoldConfig(name, template, port.toInt(), initGit, samples, sqlite, aiCtx)
                     )
                 }
+                if (initGit) {
+                    val distro = container.terminalManager.resolvedDistroId()
+                    if (distro != null) {
+                        val guestDir = container.prootRuntime.hostToGuestDir(File(entity.rootPath))
+                        container.prootRuntime.execCapture(distro, "git init", guestDir)
+                    }
+                }
                 container.database.projectDao().upsert(entity)
                 container.settingsStore.setActiveProject(entity.id)
                 creating = false

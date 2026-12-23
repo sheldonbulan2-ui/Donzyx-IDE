@@ -3,10 +3,13 @@ package com.donzyx.ide.features.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
@@ -71,6 +76,7 @@ import com.donzyx.ide.core.data.datastore.AccentPreset
 import com.donzyx.ide.core.data.datastore.EditorFont
 import com.donzyx.ide.core.data.datastore.ThemeMode
 import com.donzyx.ide.core.data.manifests.UpdatesManifest
+import com.donzyx.ide.core.security.KeystoreManager
 import com.donzyx.ide.core.ui.animations.PulsingStatusDot
 import com.donzyx.ide.core.ui.components.ButtonVariant
 import com.donzyx.ide.core.ui.components.DonzyxBadge
@@ -91,6 +97,8 @@ import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -174,16 +182,29 @@ fun McpServersScreen(
                         }
                         DonzyxSwitch(checked = s.enabled, onCheckedChange = { on ->
                             scope.launch {
-                                val nextConnected = on && !s.authRequired && s.endpoint.startsWith("builtin://")
+                                val verifiedDistro = container.terminalManager.resolvedDistroId()
+                                val hasGit = on && s.id == "git-tools-mcp" && verifiedDistro != null &&
+                                    container.prootRuntime.probeGuestBinary(verifiedDistro, "git") != null
+                                val hasGhToken = !container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN).isNullOrBlank()
+                                val nextConnected = when {
+                                    !on -> false
+                                    s.endpoint.startsWith("builtin://") -> true
+                                    s.id == "git-tools-mcp" -> hasGit
+                                    s.id == "github-api-mcp" -> hasGhToken
+                                    else -> false
+                                }
                                 container.database.mcpServerDao().upsert(
                                     s.copy(
                                         enabled = on,
                                         connected = nextConnected,
                                         lastStatus = when {
                                             !on -> "Disabled"
-                                            nextConnected -> "Built-in Ready"
-                                            s.authRequired -> "Auth Required"
-                                            else -> "Enabled — awaiting runtime"
+                                            s.endpoint.startsWith("builtin://") -> "Built-in Ready"
+                                            s.id == "git-tools-mcp" && hasGit -> "Connected (git in $verifiedDistro)"
+                                            s.id == "git-tools-mcp" -> "Requires PRoot Linux + git"
+                                            s.id == "github-api-mcp" && hasGhToken -> "Token present — remote handshake on call"
+                                            s.authRequired -> "Auth Required — Add GitHub PAT"
+                                            else -> "Enabled — awaiting runtime handshake"
                                         }
                                     )
                                 )
@@ -195,8 +216,38 @@ fun McpServersScreen(
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.lg), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
+                val context = LocalContext.current
                 DonzyxButton("Export JSON", variant = ButtonVariant.Secondary, onClick = {
-                    onToast("MCP config stored in ~/.donzyx/mcp", false)
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val arr = JSONArray()
+                                servers.forEach { s ->
+                                    arr.put(
+                                        JSONObject()
+                                            .put("id", s.id)
+                                            .put("name", s.name)
+                                            .put("transport", s.transport)
+                                            .put("endpoint", s.endpoint)
+                                            .put("enabled", s.enabled)
+                                            .put("tools", JSONArray(s.toolsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
+                                    )
+                                }
+                                val payload = JSONObject().put("mcpServers", arr).toString(2)
+                                container.prootRuntime.mcpDir.mkdirs()
+                                val outFile = File(container.prootRuntime.mcpDir, "mcp_servers.json")
+                                outFile.writeText(payload, Charsets.UTF_8)
+                                outFile to payload
+                            }
+                        }
+                        res.onSuccess { (file, payload) ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("MCP JSON", payload))
+                            onToast("Saved ${file.name} (${servers.size} servers) & copied", false)
+                        }.onFailure { err ->
+                            onToast("Export failed: ${err.message}", true)
+                        }
+                    }
                 }, modifier = Modifier.weight(1f))
                 DonzyxButton("+ Add Server", onClick = { showAdd = true }, modifier = Modifier.weight(1f))
             }
@@ -304,6 +355,20 @@ fun SkillsPluginsScreen(
                             DonzyxSwitch(checked = sk.enabled, onCheckedChange = { on ->
                                 scope.launch { container.database.skillDao().upsert(sk.copy(enabled = on)) }
                             })
+                            if (sk.isCustom) {
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            val slug = sk.name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { sk.id }
+                                            File(container.prootRuntime.skillsDir, slug).deleteRecursively()
+                                        }
+                                        container.database.skillDao().deleteById(sk.id)
+                                        onToast("Deleted skill ${sk.name}", false)
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Skill", tint = c.error, modifier = Modifier.size(18.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -329,12 +394,21 @@ fun SkillsPluginsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (skillName.isNotBlank()) {
+                        val cleanName = skillName.trim()
+                        val cleanBody = skillInstructions.trim()
                         scope.launch {
+                            val slug = cleanName.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "custom-skill" }
+                            val skillFile = withContext(Dispatchers.IO) {
+                                val dir = File(container.prootRuntime.skillsDir, slug).apply { mkdirs() }
+                                File(dir, "SKILL.md").apply {
+                                    writeText("---\nname: $cleanName\ncategory: Custom\n---\n\n$cleanBody\n", Charsets.UTF_8)
+                                }
+                            }
                             container.database.skillDao().upsert(
-                                SkillEntity(UUID.randomUUID().toString(), skillName.trim(), "Custom", skillInstructions.take(80), "v1.0.0", "User", true, true, skillInstructions)
+                                SkillEntity(UUID.randomUUID().toString(), cleanName, "Custom", cleanBody.take(80), "v1.0.0", "User", true, true, cleanBody)
                             )
                             showAddSkill = false; skillName = ""; skillInstructions = ""
-                            onToast("Custom skill registered", false)
+                            onToast("Saved ${skillFile.parentFile?.name}/SKILL.md", false)
                         }
                     }
                 }) { Text("Save") }
@@ -548,20 +622,76 @@ fun DbAndGitScreen(
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 val container = LocalAppContainer.current
                 val gitScope = rememberCoroutineScope()
-                var gitOutput by remember { mutableStateOf("Tap \"Run git status\" to inspect the active workspace.") }
-                Text("Git Source Control", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                Spacer(Modifier.height(6.dp))
-                Text(gitOutput, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
-                Spacer(Modifier.height(8.dp))
-                DonzyxButton("Run git status", variant = ButtonVariant.Secondary, onClick = {
-                    gitScope.launch {
-                        val buf = StringBuilder()
-                        val exit = container.terminalManager.executeCommand("bash", "git status -s || git --version")
-                        val lines = container.terminalManager.tabs.value.firstOrNull { it.id == "bash" }?.lines?.takeLast(6).orEmpty()
-                        lines.forEach { buf.appendLine(it.text) }
-                        gitOutput = buf.toString().ifBlank { "Exit code $exit" }
+                val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+                val appSettings by container.settingsStore.settings.collectAsState(
+                    initial = com.donzyx.ide.core.data.datastore.AppSettings()
+                )
+                val activeProject = allProjects.firstOrNull { it.id == appSettings.activeProjectId } ?: allProjects.firstOrNull()
+                val verifiedDistro = container.terminalManager.resolvedDistroId()
+                var gitBusy by remember { mutableStateOf(false) }
+                var gitOutput by remember { mutableStateOf("Ready. Active folder: ${activeProject?.name ?: "~/projects"}") }
+                var showCommitDialog by remember { mutableStateOf(false) }
+                var commitMsg by remember { mutableStateOf("Update project files") }
+
+                fun runGit(command: String) {
+                    if (verifiedDistro == null) {
+                        gitOutput = "PRoot Linux RootFS not installed yet. Install Ubuntu/Debian/Alpine first to run real git."
+                        return
                     }
-                })
+                    gitBusy = true
+                    gitScope.launch {
+                        val hostDir = activeProject?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir
+                        val guestDir = container.prootRuntime.hostToGuestDir(hostDir)
+                        val (exit, out) = container.prootRuntime.execCapture(verifiedDistro, command, guestDir, maxLines = 120)
+                        gitBusy = false
+                        gitOutput = if (out.isBlank()) "Exit code $exit (no output)" else "$out\n[exit $exit]"
+                    }
+                }
+
+                Text("Git Source Control", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                Text(
+                    "Project: ${activeProject?.name ?: "~/projects"} • ${verifiedDistro ?: "PRoot missing"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textMuted
+                )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(DonzyxRadii.sm))
+                        .background(Color(0xFF0A0E17))
+                        .padding(10.dp)
+                ) {
+                    Text(gitOutput, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = Color(0xFFE5E7EB))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DonzyxButton("Init", variant = ButtonVariant.Secondary, enabled = !gitBusy, onClick = { runGit("git init") })
+                    DonzyxButton("Status", variant = ButtonVariant.Secondary, enabled = !gitBusy, onClick = { runGit("git status -sb") })
+                    DonzyxButton("Diff", variant = ButtonVariant.Secondary, enabled = !gitBusy, onClick = { runGit("git diff --stat") })
+                    DonzyxButton("Log", variant = ButtonVariant.Secondary, enabled = !gitBusy, onClick = { runGit("git log -n 10 --oneline") })
+                    DonzyxButton("Stage All", variant = ButtonVariant.Secondary, enabled = !gitBusy, onClick = { runGit("git add -A && git status -sb") })
+                    DonzyxButton("Commit", enabled = !gitBusy, onClick = { showCommitDialog = true })
+                }
+                if (showCommitDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showCommitDialog = false },
+                        title = { Text("Git Commit") },
+                        text = {
+                            DonzyxTextField(value = commitMsg, onValueChange = { commitMsg = it }, label = "Commit message")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val msgSafe = commitMsg.trim().ifBlank { "Update files" }.replace("'", "'\\''")
+                                showCommitDialog = false
+                                runGit("git config user.name >/dev/null 2>&1 || git config user.name 'Donzyx User'; git config user.email >/dev/null 2>&1 || git config user.email 'dev@donzyx.local'; git commit -m '$msgSafe'")
+                            }) { Text("Commit") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showCommitDialog = false }) { Text("Cancel") }
+                        }
+                    )
+                }
             }
         }
     }
@@ -600,7 +730,25 @@ fun AboutUpdatesScreen(
                     Text("Donzyx IDE", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
                     Text("v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                     Spacer(Modifier.height(8.dp))
-                    DonzyxBadge("UP TO DATE", color = c.success)
+                    val hasUpdate = updates != null && updates!!.latestVersionCode > BuildConfig.VERSION_CODE
+                    DonzyxBadge(
+                        if (hasUpdate) "UPDATE AVAILABLE: v${updates!!.latestVersion}" else "UP TO DATE",
+                        color = if (hasUpdate) c.warning else c.success
+                    )
+                    if (hasUpdate) {
+                        Spacer(Modifier.height(8.dp))
+                        DonzyxButton(
+                            text = "Download Update APK",
+                            leadingIcon = Icons.Rounded.Download,
+                            onClick = {
+                                val url = updates?.downloadUrl.orEmpty()
+                                if (url.startsWith("https://")) {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        .onFailure { onToast("Unable to open link: ${it.message}", true) }
+                                }
+                            }
+                        )
+                    }
                 }
             }
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
@@ -636,9 +784,16 @@ fun AboutUpdatesScreen(
                     onClick = {
                         checking = true
                         scope.launch {
-                            val res = container.manifestRepo.checkForUpdates()
-                            res.onSuccess { updates = it; onToast("Up to date: v${it.latestVersion}", false) }
-                                .onFailure { onToast("Update check failed: ${it.message}", true) }
+                            val remoteUrl = "${BuildConfig.AUTH_API_URL.trimEnd('/')}/manifests/updates_manifest.json"
+                            val res = container.manifestRepo.checkForUpdates(remoteUrl)
+                            res.onSuccess {
+                                updates = it
+                                if (it.latestVersionCode > BuildConfig.VERSION_CODE) {
+                                    onToast("Update available: v${it.latestVersion} (${it.latestVersionCode})", false)
+                                } else {
+                                    onToast("Up to date: v${BuildConfig.VERSION_NAME}", false)
+                                }
+                            }.onFailure { onToast("Update check failed: ${it.message}", true) }
                             checking = false
                         }
                     },

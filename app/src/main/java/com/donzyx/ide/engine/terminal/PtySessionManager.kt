@@ -217,25 +217,56 @@ class PtySessionManager(
             activeProcesses[tabId] = process
             activeWriters[tabId] = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
 
-            process.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { raw ->
-                    val clean = stripAnsi(raw)
-                    if (clean.startsWith(pwdMarker)) {
-                        val reported = clean.removePrefix(pwdMarker).trim()
-                        val updatedHost = if (usePRoot) guestToHostDir(reported) else File(reported)
-                        if (updatedHost != null && updatedHost.exists() && updatedHost.isDirectory) {
-                            updateTab(tabId) {
-                                it.copy(
-                                    workingDir = updatedHost.absolutePath,
-                                    displayPath = formatDisplayPath(updatedHost)
-                                )
-                            }
+            // Real streaming reader: emits complete lines immediately AND flushes partial prompts
+            // (e.g. Python `input("Name: ")` or C++ `cout << "Enter x: ";`) without blocking on newline!
+            val reader = process.inputStream.bufferedReader(Charsets.UTF_8)
+            val chunk = CharArray(1024)
+            val lineBuf = StringBuilder()
+
+            fun flushLine(rawLine: String, isPartial: Boolean) {
+                val clean = stripAnsi(rawLine)
+                val markerIdx = clean.indexOf(pwdMarker)
+                if (markerIdx >= 0) {
+                    val before = clean.substring(0, markerIdx)
+                    if (before.isNotEmpty()) {
+                        appendLine(tabId, before, classifyLine(before))
+                    }
+                    val reported = clean.substring(markerIdx + pwdMarker.length).trim()
+                    val updatedHost = if (usePRoot) guestToHostDir(reported) else File(reported)
+                    if (updatedHost != null && updatedHost.exists() && updatedHost.isDirectory) {
+                        updateTab(tabId) {
+                            it.copy(
+                                workingDir = updatedHost.absolutePath,
+                                displayPath = formatDisplayPath(updatedHost)
+                            )
                         }
-                    } else if (clean.isNotEmpty()) {
-                        val kind = classifyLine(clean)
-                        appendLine(tabId, clean, kind)
+                    }
+                } else if (!isPartial || clean.isNotEmpty()) {
+                    appendLine(tabId, clean, classifyLine(clean))
+                }
+            }
+
+            while (true) {
+                val n = reader.read(chunk)
+                if (n == -1) break
+                for (i in 0 until n) {
+                    val ch = chunk[i]
+                    if (ch == '\r') continue
+                    if (ch == '\n') {
+                        flushLine(lineBuf.toString(), isPartial = false)
+                        lineBuf.setLength(0)
+                    } else {
+                        lineBuf.append(ch)
                     }
                 }
+                // If stream is idle with a partial prompt (no trailing \n), flush immediately so user sees it
+                if (lineBuf.isNotEmpty() && !reader.ready() && !lineBuf.contains(pwdMarker)) {
+                    flushLine(lineBuf.toString(), isPartial = true)
+                    lineBuf.setLength(0)
+                }
+            }
+            if (lineBuf.isNotEmpty()) {
+                flushLine(lineBuf.toString(), isPartial = false)
             }
             process.waitFor()
         } catch (e: Exception) {
@@ -251,16 +282,32 @@ class PtySessionManager(
             if (!usePRoot) {
                 appendLine(
                     tabId,
-                    "Tip: Linux RootFS is not installed yet. Go to Setup > Linux Environment to install Ubuntu/Debian/Alpine for python3, gcc, node, php & git.",
+                    "Tip: Linux RootFS is not installed yet. Go to Setup > Linux Environment to install Ubuntu/Debian/Alpine for python3, gcc/g++, cmake, node, php & git.",
                     TerminalLineKind.WARNING
                 )
-            } else if (command.contains("g++") || command.contains("cmake")) {
-                val fixCmd = if (prootRuntime!!.isMuslDistro(verifiedDistro!!)) {
-                    "apk add --no-cache gcc g++ musl-dev make cmake"
-                } else {
-                    "apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev make cmake"
+            } else {
+                val musl = prootRuntime!!.isMuslDistro(verifiedDistro!!)
+                val fixCmd = when {
+                    command.contains("g++") || command.contains("gcc") || command.contains("clang++") || command.contains("cmake") || command.contains("make") ->
+                        if (musl) "apk add --no-cache gcc g++ musl-dev make cmake"
+                        else "apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev make cmake"
+                    command.contains("python") || command.contains("pip") ->
+                        if (musl) "apk add --no-cache python3 py3-pip"
+                        else "apt-get update && apt-get install -y --no-install-recommends python3 python3-pip python3-venv"
+                    command.contains("node") || command.contains("npm") ->
+                        if (musl) "apk add --no-cache nodejs npm"
+                        else "apt-get update && apt-get install -y --no-install-recommends nodejs npm"
+                    command.contains("php") ->
+                        if (musl) "apk add --no-cache php82 php82-sqlite3"
+                        else "apt-get update && apt-get install -y --no-install-recommends php-cli php-sqlite3"
+                    command.contains("git") ->
+                        if (musl) "apk add --no-cache git"
+                        else "apt-get update && apt-get install -y --no-install-recommends git"
+                    else -> null
                 }
-                appendLine(tabId, "Tip: C++ compiler missing. Install with: $fixCmd", TerminalLineKind.WARNING)
+                if (fixCmd != null) {
+                    appendLine(tabId, "Tip: Missing toolchain. Run inside this terminal: $fixCmd", TerminalLineKind.WARNING)
+                }
             }
         } else if (exitCode == 137) {
             appendLine(

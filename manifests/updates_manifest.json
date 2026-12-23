@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.2.1-stable",
-  "latestVersionCode": 1121,
+  "latestVersion": "2.3.0-stable",
+  "latestVersionCode": 1122,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.2.1-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.3.0-debug.apk",
   "changelog": [
-    "Added persisted Local Permissions dropdown in AI composer (Request Review, Default, Auto, Turbo with From settings pill & checkmark) enforcing real approval/execution rules inside PathSandbox",
-    "Hardened Auto mode shell guard against command chaining operators (;, &&, ||, |, backticks, subshells, redirection)",
-    "Includes all v2.2.0 upgrades: rounded AI message box with @ mentions & / actions, Camera/Photos crash & OOM fix, and Gemini 3.5 Flash Lite edge relay"
+    "Real Python & C++ compilers wired straight into the built-in Termux CMD terminal: Core Compiler Profile now always installs python3, pip, gcc, g++, and make (even on <=4 GB RAM devices), sets chmod 1777 /tmp + TMPDIR=/tmp, fixes symlink detection via Os.lstat + live command -v probe, runs the active edited file, and adds 1-tap install + Open in Full Terminal",
+    "Replaced blocking terminal useLines with non-blocking streaming reader so interactive Python input() and C++ std::cout prompts appear immediately",
+    "Removed remaining stubs across the app: real MCP JSON export & runtime checks, real custom SKILL.md write/delete, real project-scoped Git panel (Init/Status/Diff/Log/Add/Commit), real live OTA update comparison & download button, real Home Sync disk rescan, live Web Server logs card, real Web git init, and zero stale gemini-2.5-flash defaults"
   ]
 }

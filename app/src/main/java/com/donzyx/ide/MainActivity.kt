@@ -335,12 +335,12 @@ private fun DonzyxAppRoot(startDestination: String) {
                     initialFile = file,
                     onBack = { navController.popBackStack() },
                     onOpenExplorer = { id -> navController.navigate(Routes.explorer(id)) },
-                    onRunStack = { p ->
+                    onRunStack = { p, file ->
                         val dest = when (p.stack) {
                             "WEB" -> Routes.webServer(p.id)
                             "APK" -> Routes.apkBuilder(p.id)
-                            "PYTHON" -> Routes.pythonConsole(p.id)
-                            else -> Routes.cppConsole(p.id)
+                            "PYTHON" -> Routes.pythonConsole(p.id, file)
+                            else -> Routes.cppConsole(p.id, file)
                         }
                         navController.navigate(dest)
                     },
@@ -356,6 +356,10 @@ private fun DonzyxAppRoot(startDestination: String) {
                     projectId = backStack.arguments?.getString("projectId") ?: "active",
                     onBack = { navController.popBackStack() },
                     onViewLogs = { navController.navigate(Routes.INSTALL_LOGS) },
+                    onOpenTerminal = {
+                        container.terminalManager.selectTab("bash")
+                        navController.navigate(Routes.TERMINAL) { launchSingleTop = true }
+                    },
                     onToast = showToast
                 )
             }
@@ -371,23 +375,43 @@ private fun DonzyxAppRoot(startDestination: String) {
             }
             composable(
                 route = Routes.PYTHON_CONSOLE,
-                arguments = listOf(navArgument("projectId") { type = NavType.StringType; defaultValue = "active" })
+                arguments = listOf(
+                    navArgument("projectId") { type = NavType.StringType; defaultValue = "active" },
+                    navArgument("file") { type = NavType.StringType; defaultValue = "" }
+                )
             ) { backStack ->
+                val rawFile = backStack.arguments?.getString("file").orEmpty()
+                val decoded = runCatching { URLDecoder.decode(rawFile, "UTF-8") }.getOrDefault(rawFile)
                 StackConsoleScreen(
                     mode = "PYTHON",
                     projectId = backStack.arguments?.getString("projectId") ?: "active",
+                    targetFile = decoded,
                     onBack = { navController.popBackStack() },
+                    onOpenTerminal = { tabId ->
+                        container.terminalManager.selectTab(tabId)
+                        navController.navigate(Routes.TERMINAL) { launchSingleTop = true }
+                    },
                     onAskAi = { navController.navigate(Routes.AI_CHAT) }
                 )
             }
             composable(
                 route = Routes.CPP_CONSOLE,
-                arguments = listOf(navArgument("projectId") { type = NavType.StringType; defaultValue = "active" })
+                arguments = listOf(
+                    navArgument("projectId") { type = NavType.StringType; defaultValue = "active" },
+                    navArgument("file") { type = NavType.StringType; defaultValue = "" }
+                )
             ) { backStack ->
+                val rawFile = backStack.arguments?.getString("file").orEmpty()
+                val decoded = runCatching { URLDecoder.decode(rawFile, "UTF-8") }.getOrDefault(rawFile)
                 StackConsoleScreen(
                     mode = "CPP",
                     projectId = backStack.arguments?.getString("projectId") ?: "active",
+                    targetFile = decoded,
                     onBack = { navController.popBackStack() },
+                    onOpenTerminal = { tabId ->
+                        container.terminalManager.selectTab(tabId)
+                        navController.navigate(Routes.TERMINAL) { launchSingleTop = true }
+                    },
                     onAskAi = { navController.navigate(Routes.AI_CHAT) }
                 )
             }

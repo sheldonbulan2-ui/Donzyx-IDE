@@ -31,10 +31,12 @@ object Routes {
     fun apkBuilder(projectId: String = "active") = "apk_builder/$projectId"
     const val WEB_SERVER = "web_server/{projectId}"
     fun webServer(projectId: String = "active") = "web_server/$projectId"
-    const val PYTHON_CONSOLE = "python_console/{projectId}"
-    fun pythonConsole(projectId: String = "active") = "python_console/$projectId"
-    const val CPP_CONSOLE = "cpp_console/{projectId}"
-    fun cppConsole(projectId: String = "active") = "cpp_console/$projectId"
+    const val PYTHON_CONSOLE = "python_console/{projectId}?file={file}"
+    fun pythonConsole(projectId: String = "active", file: String = "") =
+        "python_console/$projectId?file=${java.net.URLEncoder.encode(file, "UTF-8")}"
+    const val CPP_CONSOLE = "cpp_console/{projectId}?file={file}"
+    fun cppConsole(projectId: String = "active", file: String = "") =
+        "cpp_console/$projectId?file=${java.net.URLEncoder.encode(file, "UTF-8")}"
 
     // Group D — Terminal, AI Chat, Agent, Diff, Voice & Models
     const val TERMINAL = "terminal"

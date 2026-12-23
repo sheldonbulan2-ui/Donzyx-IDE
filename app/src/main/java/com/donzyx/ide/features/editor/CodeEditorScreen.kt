@@ -87,7 +87,7 @@ fun CodeEditorScreen(
     initialFile: String,
     onBack: () -> Unit,
     onOpenExplorer: (String) -> Unit,
-    onRunStack: (ProjectEntity) -> Unit,
+    onRunStack: (ProjectEntity, String) -> Unit,
     onAskAi: () -> Unit,
     onToast: (String, Boolean) -> Unit
 ) {
@@ -214,7 +214,7 @@ fun CodeEditorScreen(
                 IconButton(
                     onClick = {
                         saveCurrent()
-                        project?.let(onRunStack) ?: onToast("Create or select a project first", true)
+                        project?.let { onRunStack(it, activeTab) } ?: onToast("Create or select a project first", true)
                     },
                     modifier = Modifier.size(40.dp)
                 ) {
@@ -348,7 +348,7 @@ fun CodeEditorScreen(
                 Text("${project?.buildSystem ?: "CMake"} • ${project?.cppStandard ?: "C++20"}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary, modifier = Modifier.weight(1f))
                 DonzyxButton(
                     text = "Compile & Run",
-                    onClick = { saveCurrent(); project?.let(onRunStack) },
+                    onClick = { saveCurrent(); project?.let { onRunStack(it, activeTab) } },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 )
             }

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -130,6 +131,7 @@ fun ApkBuilderScreen(
     projectId: String,
     onBack: () -> Unit,
     onViewLogs: () -> Unit,
+    onOpenTerminal: () -> Unit,
     onToast: (String, Boolean) -> Unit
 ) {
     val c = DonzyxThemeTokens.colors
@@ -317,6 +319,14 @@ fun ApkBuilderScreen(
                         if (toolchainLog.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(toolchainLog, style = MaterialTheme.typography.labelSmall, color = c.info)
+                            Spacer(Modifier.height(6.dp))
+                            DonzyxButton(
+                                text = "Open Terminal (Live Output)",
+                                variant = ButtonVariant.Secondary,
+                                leadingIcon = Icons.Rounded.Terminal,
+                                onClick = onOpenTerminal,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -376,6 +386,7 @@ fun LocalWebServerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val status by container.webServer.status.collectAsState()
+    val recentLogs by container.webServer.recentLogs.collectAsState()
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project: ProjectEntity? = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == "WEB" }
 
@@ -515,6 +526,19 @@ fun LocalWebServerScreen(
                     }
                 }
             }
+            if (recentLogs.isNotEmpty()) {
+                DonzyxCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    backgroundColor = TermuxColors.Bg,
+                    contentPadding = PaddingValues(DonzyxSpacing.md)
+                ) {
+                    Text("Live Server Logs", style = MaterialTheme.typography.labelSmall, color = TermuxColors.Info)
+                    Spacer(Modifier.height(4.dp))
+                    recentLogs.takeLast(8).forEach { line ->
+                        Text(line, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = TermuxColors.Output)
+                    }
+                }
+            }
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.lg), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
@@ -572,7 +596,9 @@ private fun ServerToggleRow(title: String, subtitle: String, checked: Boolean, o
 fun StackConsoleScreen(
     mode: String, // "PYTHON" | "CPP"
     projectId: String,
+    targetFile: String = "",
     onBack: () -> Unit,
+    onOpenTerminal: (String) -> Unit,
     onAskAi: () -> Unit
 ) {
     val c = DonzyxThemeTokens.colors
@@ -587,8 +613,43 @@ fun StackConsoleScreen(
     var inputText by remember { mutableStateOf("") }
 
     val verifiedDistro = container.terminalManager.resolvedDistroId()
-    val hasGpp = verifiedDistro != null && container.prootRuntime.hasGuestBinary(verifiedDistro, "g++")
-    val hasPython = verifiedDistro != null && container.prootRuntime.hasGuestBinary(verifiedDistro, "python3")
+    var pythonPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
+    var pipPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
+    var gppPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
+    var clangPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
+    var cmakePath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
+    var probing by remember(verifiedDistro) { mutableStateOf(false) }
+
+    val activeSourceFile = remember(targetFile, project, mode) {
+        val clean = targetFile.trim().replace('\\', '/')
+        when {
+            mode == "PYTHON" && clean.endsWith(".py", ignoreCase = true) -> clean
+            mode == "CPP" && (clean.endsWith(".cpp", true) || clean.endsWith(".cc", true) || clean.endsWith(".cxx", true) || clean.endsWith(".c", true)) -> clean
+            !project?.entryFile.isNullOrBlank() -> project!!.entryFile
+            mode == "PYTHON" -> "main.py"
+            else -> "src/main.cpp"
+        }
+    }
+
+    LaunchedEffect(verifiedDistro, tab?.lastExitCode) {
+        if (verifiedDistro == null) {
+            pythonPath = null; pipPath = null; gppPath = null; clangPath = null; cmakePath = null
+            return@LaunchedEffect
+        }
+        probing = true
+        if (mode == "PYTHON") {
+            pythonPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "python3")
+            pipPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "pip3")
+        } else {
+            gppPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "g++")
+            clangPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "clang++")
+            cmakePath = container.prootRuntime.probeGuestBinary(verifiedDistro, "cmake")
+        }
+        probing = false
+    }
+
+    val hasGpp = gppPath != null || clangPath != null
+    val hasPython = pythonPath != null
 
     LaunchedEffect(project) {
         if (project != null) {
@@ -602,23 +663,32 @@ fun StackConsoleScreen(
     }
 
     val quickCmds = if (mode == "PYTHON") {
-        listOf("python3 --version", "pip list", "ls -la", "clear")
+        listOf("python3 --version", "pip3 list", "ls -la", "clear")
     } else {
         listOf("g++ --version | head -n 1", "cmake -B build && cmake --build build", "ls -la", "clear")
     }
 
+    fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
     fun runPrimary() {
         val cwd = project?.let { File(it.rootPath) }
-        val slug = project?.name?.ifBlank { "app" } ?: "app"
+        val srcQ = shellQuote(activeSourceFile)
         val cmd = if (mode == "PYTHON") {
-            "if [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u main.py; else python3 -u main.py; fi"
+            "if [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u $srcQ; else python3 -u $srcQ; fi"
         } else {
             val std = when (project?.cppStandard) {
                 "C++23" -> "23"
                 "C++17" -> "17"
                 else -> "20"
             }
-            "mkdir -p build && g++ -std=c++$std -Wall -Wextra src/main.cpp -o \"build/$slug\" && \"./build/$slug\""
+            val isC = activeSourceFile.endsWith(".c", ignoreCase = true)
+            val compilerBin = when {
+                isC -> "gcc"
+                clangPath != null && gppPath == null -> "clang++"
+                else -> "g++"
+            }
+            val stdFlag = if (isC) "-std=c17" else "-std=c++$std"
+            "mkdir -p build && $compilerBin $stdFlag -Iinclude -Wall -Wextra $srcQ -o build/app && ./build/app"
         }
         scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
     }
@@ -639,9 +709,14 @@ fun StackConsoleScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = if (mode == "PYTHON") "Python Interpreter" else "C++ Build & Run",
-            subtitle = "${project?.name ?: "Workspace"} • ${verifiedDistro ?: "PRoot missing"}",
-            onBack = onBack
+            title = if (mode == "PYTHON") "Python Interpreter" else "C++ Compiler & Run",
+            subtitle = "${project?.name ?: "Workspace"} • $activeSourceFile",
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = { onOpenTerminal(tabId) }) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = "Open in Full Terminal", tint = c.accent)
+                }
+            }
         )
         Column(modifier = Modifier.padding(DonzyxSpacing.md), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
@@ -651,10 +726,11 @@ fun StackConsoleScreen(
                         Text(
                             when {
                                 verifiedDistro == null -> "Linux RootFS not installed — install Ubuntu/Debian/Alpine in Setup."
-                                mode == "PYTHON" && hasPython -> "Ready: python3 in $verifiedDistro (stdin supported)"
-                                mode == "PYTHON" -> "python3 missing in $verifiedDistro"
-                                hasGpp -> "Ready: g++ compile & execute in $verifiedDistro"
-                                else -> "g++ compiler not installed yet (Lite profile)"
+                                probing -> "Probing real binaries inside $verifiedDistro..."
+                                mode == "PYTHON" && hasPython -> "Real binary: $pythonPath${pipPath?.let { " + pip3" }.orEmpty()} ($verifiedDistro)"
+                                mode == "PYTHON" -> "python3 not found inside $verifiedDistro — tap Install below."
+                                hasGpp -> "Real compiler: ${gppPath ?: clangPath}${cmakePath?.let { " + cmake" }.orEmpty()} ($verifiedDistro)"
+                                else -> "g++ compiler not installed yet in $verifiedDistro — tap Install below."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if ((mode == "PYTHON" && hasPython) || (mode == "CPP" && hasGpp)) c.success else c.warning
@@ -665,17 +741,45 @@ fun StackConsoleScreen(
                     }
                 }
             }
-            if (mode == "CPP" && verifiedDistro != null && !hasGpp) {
+            if (mode == "PYTHON" && verifiedDistro != null && !probing && !hasPython) {
                 DonzyxButton(
-                    text = "Install C++ Compiler (g++ + make)",
+                    text = "Install Python 3 + pip3",
                     variant = ButtonVariant.Secondary,
                     leadingIcon = Icons.Rounded.Download,
                     onClick = {
-                        val pkgCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
-                            "apk add --no-cache gcc g++ musl-dev make"
-                        } else {
-                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev make"
-                        }
+                        val pkgCmd = container.prootRuntime.installPackagesCommand(
+                            verifiedDistro,
+                            "python3 python3-pip python3-venv",
+                            "python3 py3-pip"
+                        )
+                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (mode == "CPP" && verifiedDistro != null && !probing && !hasGpp) {
+                DonzyxButton(
+                    text = "Install C++ Compiler (g++ + cmake + make)",
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = Icons.Rounded.Download,
+                    onClick = {
+                        val pkgCmd = container.prootRuntime.installPackagesCommand(
+                            verifiedDistro,
+                            "gcc g++ libc6-dev make cmake",
+                            "gcc g++ musl-dev make cmake"
+                        )
+                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (mode == "CPP" && verifiedDistro != null && !probing && hasGpp && cmakePath == null) {
+                DonzyxButton(
+                    text = "Install CMake (optional)",
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = Icons.Rounded.Download,
+                    onClick = {
+                        val pkgCmd = container.prootRuntime.installPackagesCommand(verifiedDistro, "cmake", "cmake")
                         scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -747,9 +851,9 @@ fun StackConsoleScreen(
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                DonzyxButton("Ask AI", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.AutoAwesome, onClick = onAskAi)
+                DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
                 DonzyxButton(
-                    text = if (mode == "PYTHON") "Run main.py" else "Compile & Run",
+                    text = if (mode == "PYTHON") "Run ${activeSourceFile.substringAfterLast('/')}" else "Compile & Run",
                     leadingIcon = Icons.Rounded.PlayArrow,
                     enabled = tab?.running != true,
                     onClick = ::runPrimary,
@@ -924,6 +1028,8 @@ fun TerminalScreen(
                 "~" to { input += "~" },
                 "|" to { input += "|" },
                 "ls -la" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "ls -la") } },
+                "python3" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "python3 --version") } },
+                "g++" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "g++ --version | head -n 1") } },
                 "pwd" to { scope.launch { container.terminalManager.executeCommand(activeTab.id, "pwd") } },
                 "clear" to { container.terminalManager.clearTab(activeTab.id) }
             ).forEach { (label, action) ->

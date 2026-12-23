@@ -60,8 +60,10 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.donzyx.ide.BuildConfig
 import com.donzyx.ide.LocalAppContainer
 import com.donzyx.ide.core.ui.animations.PulsingStatusDot
 import com.donzyx.ide.core.ui.components.DonzyxBadge
@@ -81,9 +84,13 @@ import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
+import com.donzyx.ide.engine.builders.ProjectScaffolder
 import com.donzyx.ide.engine.diagnostics.DeviceDiagnostics
 import com.donzyx.ide.features.navigation.Routes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 @Composable
@@ -103,7 +110,8 @@ fun HomeDashboardScreen(
     val projects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val serverStatus by container.webServer.status.collectAsState()
 
-    val snap = remember {
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val snap = remember(refreshTick, settings.activeDistroId) {
         DeviceDiagnostics.scan(context, container.prootRuntime.isRootFsVerified(settings.activeDistroId), container.deviceId)
     }
 
@@ -119,7 +127,7 @@ fun HomeDashboardScreen(
                         DonzyxLogoMark(size = 34.dp)
                         Column {
                             Text("Donzyx IDE", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                            Text("v1.4.2-stable", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                            Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
                         }
                     }
                     Spacer(Modifier.height(DonzyxSpacing.md))
@@ -191,7 +199,26 @@ fun HomeDashboardScreen(
                 DonzyxLogoMark(size = 28.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("Donzyx IDE", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = c.textPrimary, modifier = Modifier.weight(1f))
-                IconButton(onClick = { onToast("Workspace synced locally", false) }) {
+                IconButton(onClick = {
+                    scope.launch {
+                        val synced = withContext(Dispatchers.IO) {
+                            var updated = 0
+                            projects.forEach { p ->
+                                val dir = File(p.rootPath)
+                                if (dir.exists()) {
+                                    val count = ProjectScaffolder.countFiles(dir)
+                                    if (count != p.fileCount) {
+                                        container.database.projectDao().upsert(p.copy(fileCount = count))
+                                    }
+                                    updated++
+                                }
+                            }
+                            updated
+                        }
+                        refreshTick++
+                        onToast("Synced $synced project(s) from disk", false)
+                    }
+                }) {
                     Icon(Icons.Rounded.Sync, contentDescription = "Sync", tint = c.success)
                 }
                 IconButton(onClick = { onNavigate(Routes.INSTALL_LOGS) }) {

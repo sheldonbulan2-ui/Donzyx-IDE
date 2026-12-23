@@ -62,6 +62,18 @@ class LocalWebServerManager {
     private val _status = MutableStateFlow(LocalServerStatus(lanIp = detectLanIp()))
     val status: StateFlow<LocalServerStatus> = _status.asStateFlow()
 
+    private var lastProotRuntime: PRootRuntime? = null
+    private var lastDistroId: String? = null
+    private val _recentLogs = MutableStateFlow<List<String>>(emptyList())
+    val recentLogs: StateFlow<List<String>> = _recentLogs.asStateFlow()
+
+    private fun pushLog(line: String) {
+        val clean = line.trimEnd()
+        if (clean.isEmpty()) return
+        DonzyxLogger.info("SRV", clean)
+        _recentLogs.value = (_recentLogs.value + clean).takeLast(30)
+    }
+
     suspend fun startWithRuntime(
         prootRuntime: PRootRuntime,
         rootDir: File,
@@ -69,6 +81,9 @@ class LocalWebServerManager {
         preferredDistroId: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         stop()
+        lastProotRuntime = prootRuntime
+        lastDistroId = preferredDistroId
+        _recentLogs.value = emptyList()
         if (port !in 1024..65535) {
             return@withContext Result.failure(IllegalArgumentException("Port must be between 1024 and 65535"))
         }
@@ -116,7 +131,7 @@ class LocalWebServerManager {
             runCatching {
                 proc.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        DonzyxLogger.info("SRV", line)
+                        pushLog(line)
                         if (line.contains("GET ") || line.contains("POST ")) {
                             val c = reqCounter.incrementAndGet()
                             _status.value = _status.value.copy(requestCount = c)
@@ -185,9 +200,9 @@ class LocalWebServerManager {
                 lanIp = lan,
                 requestCount = 0,
                 lastError = null,
-                modeLabel = "Embedded HTTP/1.1"
+                modeLabel = "Embedded HTTP/1.1 (Static)"
             )
-            DonzyxLogger.info("SRV", "Embedded HTTP server started on http://127.0.0.1:$port (root=${rootDir.name})")
+            pushLog("Embedded HTTP/1.1 (Static) listening on http://127.0.0.1:$port (root=${rootDir.name})")
 
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
@@ -232,11 +247,13 @@ class LocalWebServerManager {
     fun toggleNode(enabled: Boolean) { _status.value = _status.value.copy(nodeEnabled = enabled) }
     fun toggleOpenCode(enabled: Boolean) { _status.value = _status.value.copy(openCodeEnabled = enabled) }
 
-    fun restart(): Result<Unit> {
+    suspend fun restart(): Result<Unit> {
         val current = _status.value
         val dir = File(current.rootDir)
+        val rt = lastProotRuntime
         return if (current.rootDir.isNotBlank() && dir.exists()) {
-            start(dir, current.port)
+            if (rt != null) startWithRuntime(rt, dir, current.port, lastDistroId)
+            else start(dir, current.port)
         } else {
             Result.failure(IllegalStateException("Select a Web project root first"))
         }

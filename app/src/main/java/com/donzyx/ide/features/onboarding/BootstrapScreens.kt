@@ -360,19 +360,6 @@ fun PermissionsScreen(
         } else {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
-        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        } else {
-            NotificationManagerCompat.from(context).areNotificationsEnabled()
-        }
-        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        val cameraOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, mediaPerm) == PackageManager.PERMISSION_GRANTED
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val installOk = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
         val bgOk = runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
         return mapOf(
@@ -563,8 +550,8 @@ fun AiSetupScreen(
     var tab by remember { mutableStateOf(0) }
     var freeModels by remember { mutableStateOf<List<FreeModelEntry>>(emptyList()) }
     var localModels by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
-    var selectedId by remember { mutableStateOf("gemini-2.5-flash") }
-    var selectedName by remember { mutableStateOf("Gemini 2.5 Flash") }
+    var selectedId by remember { mutableStateOf("gemini-3.5-flash-lite") }
+    var selectedName by remember { mutableStateOf("Gemini 3.5 Flash Lite") }
 
     LaunchedEffect(Unit) {
         container.settingsStore.setOnboardingStep(OnboardingStep.AI_SETUP)

@@ -11,6 +11,7 @@ import com.donzyx.ide.core.service.ResumableDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import android.system.Os
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -112,8 +113,38 @@ class PRootRuntime(
         if (!isProotBinaryReady() || !isRootFsVerified(distroId)) return false
         val root = rootFsDirFor(distroId)
         val paths = listOf("usr/local/bin", "usr/bin", "bin", "usr/sbin", "sbin")
-        return paths.any { File(root, "$it/$binaryName").exists() }
+        return paths.any { dir ->
+            val candidate = File(root, "$dir/$binaryName")
+            if (candidate.exists()) return@any true
+            // Android File.exists() returns false for guest absolute symlinks (e.g. /etc/alternatives/g++)
+            runCatching { Os.lstat(candidate.absolutePath) != null }.getOrDefault(false)
+        }
     }
+
+    /** Real in-PRoot binary check using POSIX `command -v`, returning resolved path or null. */
+    suspend fun probeGuestBinary(distroId: String, binaryName: String): String? = withContext(Dispatchers.IO) {
+        if (!isProotBinaryReady() || !isRootFsVerified(distroId)) return@withContext null
+        val safeName = binaryName.filter { it.isLetterOrDigit() || it in setOf('-', '_', '+', '.') }
+        if (safeName.isEmpty()) return@withContext null
+        val out = StringBuilder()
+        val exit = runCatching {
+            execStreaming(distroId, "command -v \"$safeName\"", "/") { line ->
+                if (out.isEmpty() && line.isNotBlank()) out.append(line.trim())
+            }
+        }.getOrDefault(-1)
+        if (exit == 0 && out.isNotBlank()) out.toString() else null
+    }
+
+    fun installPackagesCommand(distroId: String, debianPkgs: String, alpinePkgs: String): String =
+        if (isMuslDistro(distroId)) {
+            "apk update && apk add --no-cache $alpinePkgs"
+        } else {
+            val aptOpts = "-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 " +
+                "-o Acquire::Languages=none -o APT::Install-Recommends=false -o APT::Install-Suggests=false " +
+                "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+            "export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a || true; " +
+                "apt-get $aptOpts update && apt-get $aptOpts install -y --no-install-recommends $debianPkgs && apt-get clean"
+        }
 
     fun isArm64Device(): Boolean =
         Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
@@ -146,6 +177,9 @@ class PRootRuntime(
     ): ProcessBuilder {
         ensureDirectories()
         val rootDir = rootFsDirFor(distroId)
+        val guestTmp = File(rootDir, "tmp")
+        if (!guestTmp.exists()) guestTmp.mkdirs()
+        runCatching { Os.chmod(guestTmp.absolutePath, 0b1_111_111_111) } // 1777 sticky tmp for g++/gcc/cc1plus
         val args = mutableListOf(
             prootBinary.absolutePath,
             "--link2symlink",
@@ -158,8 +192,10 @@ class PRootRuntime(
             "-w", workingDirInGuest,
             "/usr/bin/env", "-i",
             "HOME=/root",
+            "TMPDIR=/tmp",
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
+            "PYTHONUNBUFFERED=1",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "/bin/sh", "-c", command
         )
@@ -370,15 +406,15 @@ class PRootRuntime(
                 logLine("OK", "PRoot container booted successfully (${unameOut.toString().trim()})")
             }
 
-            // Step 5: Fast real package manager update + adaptive low-RAM/full toolchain install (with self-healing retry)
+            // Step 5: Fast real package manager update + adaptive toolchain install (ALWAYS includes python3 + gcc/g++ + make!)
             if (startFromStep <= 5) {
                 coroutineContext.ensureActive()
-                val profileLabel = if (lowRam) "Fast Lite Profile (≤4 GB RAM)" else "Full Toolchain Profile"
+                val profileLabel = if (lowRam) "Core Compiler Profile (≤4 GB RAM)" else "Full Toolchain Profile"
                 val installCmd = if (distro.libc == "musl") {
                     val pkgs = if (lowRam) {
-                        "bash curl git ca-certificates python3 php82 sqlite"
+                        "bash curl git ca-certificates python3 py3-pip gcc g++ musl-dev make php82 sqlite"
                     } else {
-                        "bash curl git ca-certificates python3 py3-pip gcc g++ musl-dev make nodejs npm php82 php82-sqlite3 sqlite"
+                        "bash curl git ca-certificates python3 py3-pip gcc g++ musl-dev make cmake nodejs npm php82 php82-sqlite3 sqlite"
                     }
                     "apk update && apk add --no-cache $pkgs"
                 } else {
@@ -386,9 +422,9 @@ class PRootRuntime(
                         "-o Acquire::Languages=none -o APT::Install-Recommends=false -o APT::Install-Suggests=false " +
                         "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
                     val pkgs = if (lowRam) {
-                        "curl git ca-certificates python3 python3-venv php-cli sqlite3"
+                        "curl git ca-certificates python3 python3-pip python3-venv gcc g++ libc6-dev make php-cli sqlite3"
                     } else {
-                        "curl git ca-certificates python3 python3-pip python3-venv gcc g++ libc6-dev make nodejs npm php-cli php-sqlite3 sqlite3"
+                        "curl git ca-certificates python3 python3-pip python3-venv gcc g++ libc6-dev make cmake nodejs npm php-cli php-sqlite3 sqlite3"
                     }
                     "export DEBIAN_FRONTEND=noninteractive; " +
                         "dpkg --configure -a || true; " +
@@ -439,13 +475,13 @@ class PRootRuntime(
                 }
             }
 
-            // Step 7: Real verification gate (adaptive for Lite vs Full profile)
+            // Step 7: Real verification gate (always verifies python3, g++, php, git & loopback)
             coroutineContext.ensureActive()
-            emit(7, 0.96f, "Running real toolchain verification gate...", "python3, php, git, loopback")
+            emit(7, 0.96f, "Running real toolchain verification gate...", "python3, g++, php, git, loopback")
             val verifyCmd = if (lowRam) {
-                "set -e; uname -m; python3 --version; (php -v || php82 -v) | head -n 1; git --version"
+                "set -e; uname -m; python3 --version; g++ --version | head -n 1; (php -v || php82 -v) | head -n 1; git --version"
             } else {
-                "set -e; uname -m; python3 --version; gcc --version | head -n 1; node -v; (php -v || php82 -v) | head -n 1; git --version"
+                "set -e; uname -m; python3 --version; gcc --version | head -n 1; g++ --version | head -n 1; node -v; (php -v || php82 -v) | head -n 1; git --version"
             }
             val exit = execStreaming(distro.id, verifyCmd, "/") { line ->
                 logLine("OK", line)
@@ -510,6 +546,30 @@ class PRootRuntime(
                 "What to do: Tap View Logs to inspect the exact output, verify internet & storage (${freeMb} MB free), then tap Retry Step."
         }
         return "$raw\n\n$advice"
+    }
+
+    suspend fun execCapture(
+        distroId: String,
+        command: String,
+        workingDirInGuest: String = "/workspace/projects",
+        maxLines: Int = 200
+    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val lines = mutableListOf<String>()
+        val exit = execStreaming(distroId, command, workingDirInGuest) { line ->
+            if (lines.size < maxLines) lines.add(line)
+        }
+        exit to lines.joinToString("\n")
+    }
+
+    fun hostToGuestDir(hostDir: File): String {
+        val rel = runCatching {
+            hostDir.canonicalFile.relativeTo(workspaceRoot.canonicalFile).path.replace('\\', '/')
+        }.getOrDefault("projects")
+        return when {
+            rel.isEmpty() || rel == "." -> "/workspace"
+            rel.startsWith("..") -> "/workspace/projects"
+            else -> "/workspace/$rel"
+        }
     }
 
     suspend fun execStreaming(

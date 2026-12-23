@@ -1609,7 +1609,7 @@ fun ApiKeysScreen(
             Text("One-Tap Provider Presets", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    Triple("Gemini Free", "https://generativelanguage.googleapis.com", "gemini-2.5-flash" to "GEMINI_REST"),
+                    Triple("Gemini Free", "https://generativelanguage.googleapis.com", "gemini-3.5-flash-lite" to "GEMINI_REST"),
                     Triple("Groq Free", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile" to "OPENAI_COMPAT"),
                     Triple("OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-r1:free" to "OPENAI_COMPAT"),
                     Triple("Anthropic", "https://api.anthropic.com", "claude-3-5-sonnet-latest" to "ANTHROPIC"),
