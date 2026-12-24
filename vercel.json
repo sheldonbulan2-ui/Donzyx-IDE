@@ -17,10 +17,17 @@
       ]
     },
     {
-      "source": "/releases/(.*)\\.apk",
+      "source": "/releases/Donzyx-IDE-v2\\.10\\.0-release\\.apk",
       "headers": [
         { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
         { "key": "Content-Disposition", "value": "attachment; filename=\"Donzyx-IDE-v2.10.0-release.apk\"" }
+      ]
+    },
+    {
+      "source": "/releases/iCode-v0\\.8\\.0-release\\.apk",
+      "headers": [
+        { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
+        { "key": "Content-Disposition", "value": "attachment; filename=\"iCode-v0.8.0-release.apk\"" }
       ]
     },
     {
