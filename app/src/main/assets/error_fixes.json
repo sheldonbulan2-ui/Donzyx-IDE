@@ -5,8 +5,18 @@
   "SecurityException": "Verify the required <uses-permission> is declared in AndroidManifest.xml and granted at runtime with Build.VERSION.SDK_INT guards before calling the protected API.",
   "NullPointerException": "Null-check objects returned by getIntent(), getArguments(), findViewById(), Response.body(), and lifecycle-bound ViewBinding references (clear binding in onDestroy()).",
   "Call requires API level": "Guard calls newer than minSdk (26) with `if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.<VERSION>)` and provide a safe fallback branch for older Android versions.",
+  "AAPT": "Verify XML layout syntax, closing tags, resource filenames (lowercase/underscore only), @+id/ declarations, and missing drawable/menu/string references.",
+  "aapt2": "Inspect res/layout/*.xml and AndroidManifest.xml for invalid attributes, duplicate IDs, missing namespace declarations, or uppercase resource file names.",
+  "javac": "Fix reported Java syntax, missing imports, incompatible return types, checked exception handling, or package declaration mismatches.",
+  "d8": "Check duplicate JAR/class entries, Java 8+ desugaring configuration, and ProGuard/multidex settings for Android 8+ compatibility.",
+  "ActivityNotFoundException": "Declare the target Activity inside AndroidManifest.xml <application> with exact class path and android:exported flag for launcher/intent filters.",
   "SyntaxError": "Check for unclosed quotes, braces, parentheses, missing commas, invalid JSON keys, or mismatched ES module/CommonJS syntax near the reported line number.",
   "Unexpected token": "Inspect the token right before the reported line for missing semicolons, braces, brackets, trailing commas in JSON, or malformed HTML/PHP tags.",
-  "SQLSTATE": "Verify database DSN/host/credentials, confirm the table and column names match the schema, and use parameterized PDO prepared statements.",
-  "PDOException": "Wrap PDO creation and execute() inside try/catch, enable PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, and verify the PHP PDO driver extension is installed."
+  "TypeError": "Check for null/undefined DOM elements or API response fields before accessing properties or calling methods.",
+  "ReferenceError": "Ensure the JS variable or function is declared, imported, or loaded via a valid relative <script src=\"...\"> tag before calling it.",
+  "SQLSTATE": "Verify database DSN/host/credentials, confirm the table and column names match schema.sql, and use parameterized PDO prepared statements.",
+  "PDOException": "Wrap PDO creation and execute() inside try/catch, enable PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, and verify the PHP PDO driver extension is installed.",
+  "HTTP 404": "Verify relative <script>/<link>/fetch() paths match exact filenames and casing on disk inside the project root.",
+  "HTTP 500": "Check server/PHP error logs for uncaught exceptions, syntax errors, missing require_once files, or failed DB connections.",
+  "CORS": "Send proper Access-Control-Allow-Origin, Access-Control-Allow-Methods, and Access-Control-Allow-Headers on API responses and handle OPTIONS preflight."
 }

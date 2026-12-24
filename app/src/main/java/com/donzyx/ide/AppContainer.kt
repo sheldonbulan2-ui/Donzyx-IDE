@@ -17,6 +17,12 @@ import com.donzyx.ide.engine.ai.LocalLlamaEngine
 import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
 import com.donzyx.ide.engine.ai.pipeline.AiSlotManager
 import com.donzyx.ide.engine.ai.pipeline.ProjectContextInjector
+import com.donzyx.ide.engine.ai.pro.CheckpointManager
+import com.donzyx.ide.engine.ai.pro.ProAgenticRunner
+import com.donzyx.ide.engine.ai.pro.ProContextEngine
+import com.donzyx.ide.engine.ai.pro.ProModeLockManager
+import com.donzyx.ide.engine.ai.pro.ProProjectScaffoldManager
+import com.donzyx.ide.engine.ai.pro.ProSlotRouter
 import com.donzyx.ide.engine.builders.CloudBuildClient
 import com.donzyx.ide.core.data.manifests.DistroEntry
 import com.donzyx.ide.engine.proot.BootstrapUpdate
@@ -58,6 +64,12 @@ class AppContainer(val context: Context) {
     val aiSlotManager = AiSlotManager(context, keystore)
     val projectContextInjector = ProjectContextInjector(context)
     val aiAutoFixRunner = AiAutoFixRunner(context, aiSlotManager, projectContextInjector, keystore, okHttpClient)
+    val proModeLockManager = ProModeLockManager(context)
+    val proSlotRouter = ProSlotRouter(context, keystore, okHttpClient)
+    val proContextEngine = ProContextEngine()
+    val checkpointManager = CheckpointManager(context.filesDir)
+    val proScaffoldManager = ProProjectScaffoldManager(context, proModeLockManager, proSlotRouter)
+    val proAgenticRunner = ProAgenticRunner(context, proModeLockManager, proSlotRouter, proContextEngine, checkpointManager)
     val cloudBuild = CloudBuildClient(okHttpClient)
     val localLlama = LocalLlamaEngine(
         modelsDir = prootRuntime.localModelsDir,

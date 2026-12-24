@@ -25,10 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
@@ -78,6 +80,8 @@ import com.donzyx.ide.engine.builders.WebScaffoldConfig
 import com.donzyx.ide.engine.explorer.FileWorkspaceManager
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
+import com.donzyx.ide.features.pro.ProModeLockedSheet
+import com.donzyx.ide.features.pro.ProScaffoldSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,7 +93,12 @@ fun ChooseProjectTypeScreen(
     onSelectStack: (String) -> Unit
 ) {
     val c = DonzyxThemeTokens.colors
+    val container = LocalAppContainer.current
     var selected by remember { mutableStateOf("WEB") }
+    val proUnlocked = container.proModeLockManager.isProUnlocked
+    var proEnabled by remember { mutableStateOf(container.proModeLockManager.isProModeEnabled) }
+    var showProLockedSheet by remember { mutableStateOf(false) }
+    var showProScaffoldSheet by remember { mutableStateOf(false) }
 
     val stacks = listOf(
         Triple("WEB", "FULL WEB PROJECT", "Web Application / Site" to "HTML5 • CSS3 • JS • PHP 8.2 • Node.js • SQLite"),
@@ -109,6 +118,46 @@ fun ChooseProjectTypeScreen(
         ) {
             Text("Choose Project Type", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
             Text("Select language or platform for your on-device workspace", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+
+            DonzyxCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = if (proUnlocked && proEnabled) c.accent else c.warning.copy(alpha = 0.55f),
+                onClick = {
+                    if (!proUnlocked || !proEnabled) {
+                        if (!proUnlocked) showProLockedSheet = true
+                        else {
+                            val ok = container.proModeLockManager.setProModeEnabled(true)
+                            proEnabled = ok
+                            if (ok) showProScaffoldSheet = true else showProLockedSheet = true
+                        }
+                    } else {
+                        showProScaffoldSheet = true
+                    }
+                }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(
+                        imageVector = if (proUnlocked) Icons.Rounded.AutoAwesome else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = if (proUnlocked) c.accent else c.warning,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Generate with Pro Mode AI", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                            DonzyxBadge(
+                                if (proUnlocked) (if (proEnabled) "ON" else "UNLOCKED") else "LOCKED",
+                                color = if (proUnlocked) c.accent else c.warning
+                            )
+                        }
+                        Text(
+                            "Batched AI Architect + Golden Templates + Reviewer for Web & Android App projects",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textSecondary
+                        )
+                    }
+                }
+            }
 
             stacks.forEach { (key, pill, pair) ->
                 val color = StackColors.colorFor(key)
@@ -159,6 +208,22 @@ fun ChooseProjectTypeScreen(
                 )
             }
         }
+    }
+
+    if (showProLockedSheet) {
+        ProModeLockedSheet(
+            onDismiss = { showProLockedSheet = false },
+            onUpgradeClicked = { container.proModeLockManager.triggerUpgrade() }
+        )
+    }
+
+    if (showProScaffoldSheet) {
+        ProScaffoldSheet(
+            onCreated = { onSelectStack(Routes.PROJECTS) },
+            onBlocked = { showProLockedSheet = true },
+            onToast = { _, _ -> },
+            onDismiss = { showProScaffoldSheet = false }
+        )
     }
 }
 

@@ -1,1 +1,1 @@
-c1f3572abec896cf0368df66420c7f0a6ef0ac14619af3feb784f1eaa1429b07  Donzyx-IDE-v2.7.0-debug.apk
+2a82cfca3b33f8cb6b0f669bd708341a8a266fcbe68bfa7c397f23161a5147f0  Donzyx-IDE-v2.8.0-debug.apk

@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.7.0-stable",
-  "latestVersionCode": 1126,
+  "latestVersion": "2.8.0-stable",
+  "latestVersionCode": 1127,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-24",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.7.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.8.0-debug.apk",
   "changelog": [
-    "Built-in AI Slot Manager & Quality Output Pipeline (auto-applied silently on every new project): hidden system_prompt.txt, ai_slots.json (Slot 1 Primary temp 0.1 + Slot 2 Fallback / Auto-Fix temp 0.0), keyword RAG snippets.json, error_fixes.json, and 4 Golden Templates",
-    "Added StrictOutputParser Quality Gate (<file_edit>/<summary> extraction, fence stripping, truncation/empty/placeholder rejection), ProjectContextInjector (40-file tree, config files, target file, max 2 RAG snippets), and 3-attempt AiAutoFixRunner with Slot 2 fallback & Undo snapshot",
-    "Added live Task Checklist Box with spinning circle animations during AI generation & Quality Auto-Fix, organized FormattedAiMessage cards (Summary, Copy-ready code/file_edit blocks, headings, bullets, bold), compact Edit & Retry buttons on sent user prompts, AI Slots settings UI, and Terminal/Compiler Quality Auto-Fix button"
+    "Added Pro Mode (STRICTLY LOCKED by default via ProModeLockManager & pluggable ProEntitlementVerifier) — dual-target agentic engine for both Android App and Web projects, keeping the built-in single-file pipeline 100% intact when locked or OFF",
+    "Built Pro Mode engine: ProjectTypeDetector (ANDROID_APP / WEB_FULLSTACK_PHP / WEB_NODE / WEB_STATIC), 5-slot ProSlotRouter with health/latency failover, ProContextEngine (AST-lite symbols, XML @+id, DOM/JS/PHP/SQL contracts, .donzyx/rules.md, token budget guard), CheckpointManager (1-tap rollback), VisualDiffBuilder, ProProjectScaffoldManager (3-phase batched Web & App generator), and 5-cycle anti-loop ProAgenticRunner",
+    "Added Pro Mode assets & Golden Templates (architect/coder/reviewer prompts, Android MVVM & BottomNav starters, Web SaaS Dashboard & PHP PDO Full-Stack starters, expanded Web + Android error_fixes.json), plus locked UI switch pills, Unlock Pro Mode bottom sheet, Diff Preview sheet, Checkpoints sheet, Rules editor, WebView error auto-fix hook, and 5-slot Pro settings"
   ]
 }

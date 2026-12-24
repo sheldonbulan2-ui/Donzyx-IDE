@@ -142,6 +142,15 @@ import com.donzyx.ide.engine.ai.ImageAttachment
 import com.donzyx.ide.engine.ai.ResolvedTurnConfig
 import com.donzyx.ide.engine.ai.pipeline.AiSlotManager
 import com.donzyx.ide.engine.ai.pipeline.StrictOutputParser
+import com.donzyx.ide.engine.ai.pro.ProAgenticRunner
+import com.donzyx.ide.engine.ai.pro.ProjectTypeDetector
+import com.donzyx.ide.engine.ai.pro.VisualDiffBuilder
+import com.donzyx.ide.features.pro.ProCheckpointsSheet
+import com.donzyx.ide.features.pro.ProDiffPreviewSheet
+import com.donzyx.ide.features.pro.ProModeLockedSheet
+import com.donzyx.ide.features.pro.ProModeProgressBar
+import com.donzyx.ide.features.pro.ProModeSettingsSection
+import com.donzyx.ide.features.pro.ProModeSwitchPill
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.Dispatchers
@@ -218,6 +227,21 @@ fun AiChatScreen(
     }
 
     val pendingAiPrompt by container.pendingAiPrompt.collectAsState()
+    val proUnlocked = container.proModeLockManager.isProUnlocked
+    var proEnabled by remember { mutableStateOf(container.proModeLockManager.isProModeEnabled) }
+    var showProLockedSheet by remember { mutableStateOf(false) }
+    var showProCheckpoints by remember { mutableStateOf(false) }
+    var proRunning by remember { mutableStateOf(false) }
+    var proBadge by remember { mutableStateOf("WEB") }
+    var proPhase by remember { mutableStateOf("") }
+    var proSlot by remember { mutableStateOf("") }
+    var proDetail by remember { mutableStateOf("") }
+    var proPendingDiffs by remember { mutableStateOf<List<VisualDiffBuilder.FileDiff>?>(null) }
+    var proReviewNotes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var proRestoreCpId by remember { mutableStateOf("") }
+    val detectedTarget = remember(activeProject) {
+        activeProject?.let { ProjectTypeDetector.detect(File(it.rootPath)) }
+    }
     LaunchedEffect(Unit) {
         freeModels = container.manifestRepo.loadFreeModels().models
         localModels = container.manifestRepo.loadLocalModels().models
@@ -306,6 +330,58 @@ fun AiChatScreen(
         }
         val effectiveText = text.ifEmpty { "Describe and analyze the attached image." }
         val projectRoot = activeProject?.let { File(it.rootPath) }
+
+        // Route ONLY when Pro Mode is unlocked AND toggled ON; otherwise keep built-in pipeline intact
+        if (container.proModeLockManager.canRunProMode() && activeProject != null && projectRoot != null && imagesSnapshot.isEmpty()) {
+            proRunning = true
+            proBadge = (detectedTarget ?: ProjectTypeDetector.ProjectTarget.WEB_STATIC).shortBadge()
+            proPhase = "Planning"
+            proSlot = "Architect"
+            proDetail = "Preparing multi-file Pro Mode run..."
+            container.proAgenticRunner.runMultiFileEdit(
+                activeProject.id,
+                projectRoot,
+                activeProject.entryFile,
+                effectiveText,
+                object : ProAgenticRunner.AgentCallback {
+                    override fun onProgress(targetBadge: String, phase: String, activeSlot: String, detail: String) {
+                        proBadge = targetBadge
+                        proPhase = phase
+                        proSlot = activeSlot
+                        proDetail = detail
+                    }
+
+                    override fun onDiffReady(
+                        diffs: MutableList<VisualDiffBuilder.FileDiff>,
+                        checkpointId: String,
+                        reviewNotes: MutableList<String>,
+                        autoApplied: Boolean
+                    ) {
+                        proRunning = false
+                        proRestoreCpId = checkpointId
+                        if (autoApplied) {
+                            onToast("Pro Mode auto-applied ${diffs.size} file(s) (checkpoint saved)", false)
+                        } else {
+                            proReviewNotes = reviewNotes.toList()
+                            proPendingDiffs = diffs.toList()
+                        }
+                    }
+
+                    override fun onBlocked(reason: String) {
+                        proRunning = false
+                        showProLockedSheet = true
+                    }
+
+                    override fun onError(message: String, restoreCheckpointId: String) {
+                        proRunning = false
+                        proRestoreCpId = restoreCheckpointId
+                        onToast(message, true)
+                    }
+                }
+            )
+            return
+        }
+
         val historyLimit = if (chatMode == "Turbo") 6 else 10
         val desiredOpenCodeJson = org.json.JSONObject()
             .put("model", settings.activeModelId)
@@ -604,6 +680,17 @@ fun AiChatScreen(
                 IconButton(onClick = { onNavigate(Routes.AI_AGENT) }) {
                     Icon(Icons.Rounded.Code, contentDescription = "Agent Mode", tint = c.info)
                 }
+                IconButton(onClick = {
+                    if (!proUnlocked) showProLockedSheet = true
+                    else if (activeProject == null) onToast("Open a project first", true)
+                    else showProCheckpoints = true
+                }) {
+                    Icon(
+                        imageVector = if (proUnlocked) Icons.Rounded.History else Icons.Rounded.Lock,
+                        contentDescription = if (proUnlocked) "Pro Checkpoints" else "Checkpoints (Locked)",
+                        tint = if (proUnlocked) c.textSecondary else c.warning
+                    )
+                }
             }
         )
 
@@ -627,7 +714,72 @@ fun AiChatScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Text("Switch", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                ProModeSwitchPill(
+                    unlocked = proUnlocked,
+                    enabled = proEnabled,
+                    target = detectedTarget,
+                    onToggle = { want ->
+                        val ok = container.proModeLockManager.setProModeEnabled(want)
+                        proEnabled = ok
+                        if (!ok && want) showProLockedSheet = true
+                    },
+                    onLockedTap = {
+                        proEnabled = false
+                        showProLockedSheet = true
+                    }
+                )
             }
+        }
+
+        if (proRunning) {
+            Box(modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)) {
+                ProModeProgressBar(
+                    targetBadge = proBadge,
+                    phase = proPhase,
+                    activeSlot = proSlot,
+                    detail = proDetail,
+                    onStop = { container.proAgenticRunner.cancel() }
+                )
+            }
+        }
+
+        if (showProLockedSheet) {
+            ProModeLockedSheet(
+                onDismiss = { showProLockedSheet = false },
+                onUpgradeClicked = {
+                    container.proModeLockManager.triggerUpgrade()
+                    onToast("Pro Mode billing verification not connected yet", false)
+                }
+            )
+        }
+
+        if (showProCheckpoints && activeProject != null) {
+            ProCheckpointsSheet(
+                projectId = activeProject.id,
+                projectRoot = File(activeProject.rootPath),
+                onRestored = { count -> onToast("Restored $count file(s) from checkpoint", false) },
+                onDismiss = { showProCheckpoints = false }
+            )
+        }
+
+        proPendingDiffs?.let { diffs ->
+            ProDiffPreviewSheet(
+                diffs = diffs,
+                reviewNotes = proReviewNotes,
+                onApply = { chosen ->
+                    val projRoot = activeProject?.let { File(it.rootPath) }
+                    if (projRoot != null && chosen.isNotEmpty()) {
+                        runCatching {
+                            val count = container.proAgenticRunner.applySelectedDiffs(projRoot, chosen)
+                            onToast("Pro Mode applied $count file(s) (checkpoint $proRestoreCpId)", false)
+                        }.onFailure { err ->
+                            onToast("Apply failed: ${err.message}", true)
+                        }
+                    }
+                    proPendingDiffs = null
+                },
+                onDismiss = { proPendingDiffs = null }
+            )
         }
 
         val pendingForActive = remember(allDiffs, activeProject) {
@@ -1822,6 +1974,12 @@ fun ApiKeysScreen(
     }
     var githubPat by remember { mutableStateOf(container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN).orEmpty()) }
     var testingId by remember { mutableStateOf<String?>(null) }
+    var showProLockedSheet by remember { mutableStateOf(false) }
+    val allProjectsForPro by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+    val settingsForPro by container.settingsStore.settings.collectAsState(initial = AppSettings())
+    val activeProjectForPro = remember(allProjectsForPro, settingsForPro.activeProjectId) {
+        allProjectsForPro.firstOrNull { it.id == settingsForPro.activeProjectId } ?: allProjectsForPro.firstOrNull()
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
@@ -1835,6 +1993,12 @@ fun ApiKeysScreen(
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
             AiSlotsSection(onToast = onToast)
+            ProModeSettingsSection(
+                activeProjectRoot = activeProjectForPro?.let { File(it.rootPath) },
+                activeProjectId = activeProjectForPro?.id,
+                onLockedTap = { showProLockedSheet = true },
+                onToast = onToast
+            )
 
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Donzyx Free Relay Proxy URL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
@@ -1948,6 +2112,15 @@ fun ApiKeysScreen(
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+        )
+    }
+    if (showProLockedSheet) {
+        ProModeLockedSheet(
+            onDismiss = { showProLockedSheet = false },
+            onUpgradeClicked = {
+                container.proModeLockManager.triggerUpgrade()
+                onToast("Pro Mode billing verification not connected yet", false)
+            }
         )
     }
 }

@@ -6,6 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.core.RepeatMode
@@ -42,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -56,7 +62,6 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -120,6 +125,8 @@ import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
 import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
+import com.donzyx.ide.engine.ai.pro.ProAgenticRunner
+import com.donzyx.ide.engine.ai.pro.VisualDiffBuilder
 import com.donzyx.ide.engine.builders.WorkflowRunSummary
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.terminal.TerminalLine
@@ -127,6 +134,9 @@ import com.donzyx.ide.engine.terminal.TerminalLineKind
 import com.donzyx.ide.features.agent.TaskChecklistCard
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
+import com.donzyx.ide.features.pro.ProDiffPreviewSheet
+import com.donzyx.ide.features.pro.ProModeLockedSheet
+import com.donzyx.ide.features.pro.ProModeProgressBar
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -613,6 +623,15 @@ fun LocalWebServerScreen(
     var starting by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showQr by remember { mutableStateOf(false) }
+    var lastWebError by remember { mutableStateOf("") }
+    var proRunning by remember { mutableStateOf(false) }
+    var proBadge by remember { mutableStateOf("WEB") }
+    var proPhase by remember { mutableStateOf("") }
+    var proSlot by remember { mutableStateOf("") }
+    var proDetail by remember { mutableStateOf("") }
+    var proDiffs by remember { mutableStateOf<List<VisualDiffBuilder.FileDiff>?>(null) }
+    var proNotes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showProLockedSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -732,7 +751,29 @@ fun LocalWebServerScreen(
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                    webViewClient = WebViewClient()
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                            if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                lastWebError = "JS ${msg.messageLevel()}: ${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})"
+                                            }
+                                            return super.onConsoleMessage(msg)
+                                        }
+                                    }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                            super.onReceivedHttpError(view, request, errorResponse)
+                                            if (errorResponse != null && errorResponse.statusCode >= 400) {
+                                                lastWebError = "HTTP ${errorResponse.statusCode}: ${request?.url}"
+                                            }
+                                        }
+
+                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                            super.onReceivedError(view, request, error)
+                                            if (error != null) {
+                                                lastWebError = "WebView error: ${error.description} (${request?.url})"
+                                            }
+                                        }
+                                    }
                                     loadUrl(status.loopbackUrl)
                                     webViewRef = this
                                 }
@@ -743,6 +784,61 @@ fun LocalWebServerScreen(
                             Text("Start the server to preview live HTML/CSS/JS/PHP", style = MaterialTheme.typography.bodySmall, color = TermuxColors.Output.copy(alpha = 0.7f))
                         }
                     }
+                }
+            }
+            if (proRunning) {
+                ProModeProgressBar(
+                    targetBadge = proBadge,
+                    phase = proPhase,
+                    activeSlot = proSlot,
+                    detail = proDetail,
+                    onStop = { container.proAgenticRunner.cancel() }
+                )
+            }
+            if (lastWebError.isNotBlank()) {
+                DonzyxCard(modifier = Modifier.fillMaxWidth(), borderColor = c.error.copy(alpha = 0.5f)) {
+                    Text("Captured Live Preview Error", style = MaterialTheme.typography.labelSmall, color = c.error)
+                    Text(lastWebError, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    DonzyxButton(
+                        text = if (container.proModeLockManager.canRunProMode()) "Pro Auto-Fix Web Error (5x)" else "Pro Auto-Fix Web Error (Locked)",
+                        variant = ButtonVariant.Secondary,
+                        loading = proRunning,
+                        onClick = {
+                            val proj = project ?: return@DonzyxButton
+                            if (!container.proModeLockManager.canRunProMode()) {
+                                showProLockedSheet = true
+                                return@DonzyxButton
+                            }
+                            proRunning = true
+                            container.proAgenticRunner.runDualTargetAutoFix(
+                                proj.id, File(proj.rootPath), proj.entryFile, lastWebError,
+                                object : ProAgenticRunner.AgentCallback {
+                                    override fun onProgress(targetBadge: String, phase: String, activeSlot: String, detail: String) {
+                                        proBadge = targetBadge; proPhase = phase; proSlot = activeSlot; proDetail = detail
+                                    }
+                                    override fun onDiffReady(diffs: MutableList<VisualDiffBuilder.FileDiff>, checkpointId: String, reviewNotes: MutableList<String>, autoApplied: Boolean) {
+                                        proRunning = false
+                                        if (autoApplied) {
+                                            lastWebError = ""
+                                            webViewRef?.reload()
+                                            onToast("Pro Mode fixed & reloaded (${diffs.size} file)", false)
+                                        } else {
+                                            proNotes = reviewNotes.toList()
+                                            proDiffs = diffs.toList()
+                                        }
+                                    }
+                                    override fun onBlocked(reason: String) {
+                                        proRunning = false; showProLockedSheet = true
+                                    }
+                                    override fun onError(message: String, restoreCheckpointId: String) {
+                                        proRunning = false; onToast(message, true)
+                                    }
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
             if (recentLogs.isNotEmpty()) {
@@ -795,6 +891,34 @@ fun LocalWebServerScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showQr = false }) { Text("Close") } }
+        )
+    }
+    if (showProLockedSheet) {
+        ProModeLockedSheet(
+            onDismiss = { showProLockedSheet = false },
+            onUpgradeClicked = {
+                container.proModeLockManager.triggerUpgrade()
+                onToast("Pro Mode billing verification not connected yet", false)
+            }
+        )
+    }
+    proDiffs?.let { diffs ->
+        ProDiffPreviewSheet(
+            diffs = diffs,
+            reviewNotes = proNotes,
+            onApply = { chosen ->
+                val proj = project
+                if (proj != null && chosen.isNotEmpty()) {
+                    runCatching {
+                        container.proAgenticRunner.applySelectedDiffs(File(proj.rootPath), chosen)
+                        lastWebError = ""
+                        webViewRef?.reload()
+                        onToast("Applied ${chosen.size} Pro Mode fix(es)", false)
+                    }.onFailure { err -> onToast("Apply failed: ${err.message}", true) }
+                }
+                proDiffs = null
+            },
+            onDismiss = { proDiffs = null }
         )
     }
 }
@@ -1119,7 +1243,7 @@ fun StackConsoleScreen(
                                     fixSummary = "Reverted last Auto-Fix edit."
                                 }
                             }) {
-                                Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Undo")
                             }
@@ -1218,11 +1342,49 @@ fun TerminalScreen(
     var fixActiveIdx by remember { mutableIntStateOf(0) }
     var fixSummary by remember { mutableStateOf("") }
     var fixCanUndo by remember { mutableStateOf(container.aiAutoFixRunner.canUndo()) }
+    var proRunning by remember { mutableStateOf(false) }
+    var proBadge by remember { mutableStateOf("APP") }
+    var proPhase by remember { mutableStateOf("") }
+    var proSlot by remember { mutableStateOf("") }
+    var proDetail by remember { mutableStateOf("") }
+    var proDiffs by remember { mutableStateOf<List<VisualDiffBuilder.FileDiff>?>(null) }
+    var proNotes by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun triggerTerminalAutoFix() {
         val proj = activeProject ?: return
         val target = proj.entryFile.ifBlank { "main.py" }
         val errLog = container.terminalManager.buildAiErrorContext(activeTab.id)
+        if (container.proModeLockManager.canRunProMode()) {
+            proRunning = true
+            proBadge = com.donzyx.ide.engine.ai.pro.ProjectTypeDetector.detect(File(proj.rootPath)).shortBadge()
+            proPhase = "Auto-Fix 1/5"
+            proSlot = "Deep Debugger"
+            proDetail = "Analyzing build/runtime error..."
+            container.proAgenticRunner.runDualTargetAutoFix(
+                proj.id, File(proj.rootPath), target, errLog,
+                object : ProAgenticRunner.AgentCallback {
+                    override fun onProgress(targetBadge: String, phase: String, activeSlot: String, detail: String) {
+                        proBadge = targetBadge; proPhase = phase; proSlot = activeSlot; proDetail = detail
+                    }
+                    override fun onDiffReady(diffs: MutableList<VisualDiffBuilder.FileDiff>, checkpointId: String, reviewNotes: MutableList<String>, autoApplied: Boolean) {
+                        proRunning = false
+                        if (autoApplied) {
+                            onToast("Pro Mode auto-applied fix (${diffs.size} file)", false)
+                        } else {
+                            proNotes = reviewNotes.toList()
+                            proDiffs = diffs.toList()
+                        }
+                    }
+                    override fun onBlocked(reason: String) {
+                        proRunning = false; onToast(reason, true)
+                    }
+                    override fun onError(message: String, restoreCheckpointId: String) {
+                        proRunning = false; onToast(message, true)
+                    }
+                }
+            )
+            return
+        }
         fixRunning = true; fixDone = false; fixFailed = false; fixSummary = ""; fixStatus = "Starting..."
         container.aiAutoFixRunner.runAutoFixFromLog(
             File(proj.rootPath),
@@ -1364,6 +1526,17 @@ fun TerminalScreen(
                 .padding(horizontal = DonzyxSpacing.md)
         )
 
+        if (proRunning) {
+            Box(modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)) {
+                ProModeProgressBar(
+                    targetBadge = proBadge,
+                    phase = proPhase,
+                    activeSlot = proSlot,
+                    detail = proDetail,
+                    onStop = { container.proAgenticRunner.cancel() }
+                )
+            }
+        }
         if (fixRunning || fixDone || fixFailed) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
@@ -1397,7 +1570,7 @@ fun TerminalScreen(
                                 onToast("Reverted last Auto-Fix edit", false)
                             }
                         }) {
-                            Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
+                            Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Undo")
                         }
@@ -1473,5 +1646,22 @@ fun TerminalScreen(
         }
 
         DonzyxBottomNav(currentRoute = Routes.TERMINAL, onNavigate = onNavigate)
+    }
+    proDiffs?.let { diffs ->
+        ProDiffPreviewSheet(
+            diffs = diffs,
+            reviewNotes = proNotes,
+            onApply = { chosen ->
+                val proj = activeProject
+                if (proj != null && chosen.isNotEmpty()) {
+                    runCatching {
+                        container.proAgenticRunner.applySelectedDiffs(File(proj.rootPath), chosen)
+                        onToast("Applied ${chosen.size} Pro Mode fix(es)", false)
+                    }.onFailure { err -> onToast("Apply failed: ${err.message}", true) }
+                }
+                proDiffs = null
+            },
+            onDismiss = { proDiffs = null }
+        )
     }
 }
