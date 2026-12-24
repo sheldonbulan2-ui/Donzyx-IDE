@@ -10,5 +10,4 @@ gradlew.bat
 local.properties
 settings.gradle.kts
 images/
-releases/*.apk
 prompt.txt

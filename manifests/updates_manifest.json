@@ -3,7 +3,7 @@
   "latestVersionCode": 1129,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-24",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/main/releases/Donzyx-IDE-v2.10.0-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v2.10.0-release.apk",
   "changelog": [
     "Unlocked ALL Pro Mode & Phone Control features by default (with independent ON/OFF switches) and moved them into the new Subscription hub in the Dashboard drawer between AI Chat and Autonomous Agent",
     "Redesigned AI Chat matching the clean Donzyx AI layout: line-numbered syntax-tinted dark code cards with Copy/Expand, Proposed Edit card with View Diff + Apply Edit, User Prompt card with Edit + Retry pills, and live task checklist",
