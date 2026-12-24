@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.5.0-stable",
-  "latestVersionCode": 1124,
+  "latestVersion": "2.6.0-stable",
+  "latestVersionCode": 1125,
   "openCodeVersion": "2.1.4",
-  "releasedAt": "2026-12-23",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.5.0-debug.apk",
+  "releasedAt": "2026-12-24",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.6.0-debug.apk",
   "changelog": [
-    "Added self-healing AI ChatTurnController: explicit draft turn identity, self-healing dispatchPrompt(), never-silent launchTurn() with actionable Retry, draft-to-real thread binding preserving streaming/Stop, bounded pre-stream timeouts (attachments, providers/permissions, DNS, session), OpenCode opencode.json hash skip, and instant optimistic user messages",
-    "Added full Profile screen (Home top-right icon, Drawer, and Settings): persisted profile photo picker/crop/remove, editable display name synced to TiDB Cloud, real authenticated Change Password API (/api/auth/change-password), and Archived Chats manager (Open / Unarchive / Delete)",
-    "Added New Chat (+), Chat Thread Switcher, and 1-tap Archive Chat inside AI Chat backed by Room DB migration v1->v2 (existing data preserved)"
+    "Fixed Microphone & Upload Images auto-back/recreation bug permanently: moved Photo Picker, GetContent, OpenDocument, Camera, Mic permission, and System Voice launchers onto MainActivity (frame-0 registration before setContent) with saved route restoration via onSaveInstanceState and AppContainer",
+    "Added full OEM configChanges in AndroidManifest (uiMode, smallestScreenSize, density, fontScale, locale, layoutDirection) so external Gallery/Camera/Voice overlays stop resetting the app back to Home",
+    "Hardened VoiceCodingScreen (RecognitionService resolve check, MainLooper lifecycle, removed external bounce loop, added Use in AI Chat button) and OOM-safe RGB_565 avatar decoding in Profile"
   ]
 }

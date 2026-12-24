@@ -1,9 +1,21 @@
 package com.donzyx.ide
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.donzyx.ide.core.platform.ActivityBridge
+import com.donzyx.ide.core.platform.LocalActivityBridge
+import java.io.File
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,45 +86,208 @@ import kotlinx.coroutines.delay
 import java.net.URLDecoder
 
 class MainActivity : FragmentActivity() {
+    private var pendingImageTarget: String = "chat"
+    private var pendingCameraFileUri: Uri? = null
+
+    private lateinit var photoPickerLauncher: ActivityResultLauncher<PickVisualMediaRequest>
+    private lateinit var getContentImageLauncher: ActivityResultLauncher<String>
+    private lateinit var openDocImageLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var takePictureLauncher: ActivityResultLauncher<Uri>
+    private lateinit var cameraPermLauncher: ActivityResultLauncher<String>
+    private lateinit var micPermLauncher: ActivityResultLauncher<String>
+    private lateinit var systemVoiceLauncher: ActivityResultLauncher<Intent>
+
+    private lateinit var appContainer: AppContainer
+
+    private fun deliverPickedImage(uri: Uri?) {
+        if (uri == null) return
+        if (pendingImageTarget == "profile") {
+            appContainer.pickedProfileAvatarUri.value = uri
+        } else {
+            appContainer.pickedChatImageUri.value = uri
+        }
+    }
+
+    private fun launchImagePicker(target: String) {
+        pendingImageTarget = target
+        appContainer.keystore.putString(KEY_PENDING_IMG_TARGET, target)
+        // Prefer Android Photo Picker; fall back cleanly to GetContent, then OpenDocument
+        val okPhotoPicker = runCatching {
+            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.isSuccess
+        if (okPhotoPicker) return
+        val okGetContent = runCatching {
+            getContentImageLauncher.launch("image/*")
+        }.isSuccess
+        if (okGetContent) return
+        runCatching {
+            openDocImageLauncher.launch(arrayOf("image/*"))
+        }.onFailure { err ->
+            appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                "No image picker available on this device (${err.message ?: "error"})."
+        }
+    }
+
+    private fun launchCameraInternal() {
+        runCatching {
+            val photoDir = File(cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(photoDir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
+            pendingCameraFileUri = uri
+            appContainer.keystore.putString(KEY_PENDING_CAM_URI, uri.toString())
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                "Camera unavailable: ${err.message ?: "no camera app found"}."
+        }
+    }
+
+    private val activityBridge = object : ActivityBridge {
+        override fun pickImageForChat() {
+            launchImagePicker("chat")
+        }
+
+        override fun pickImageForProfile() {
+            launchImagePicker("profile")
+        }
+
+        override fun capturePhotoForChat() {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                launchCameraInternal()
+            } else {
+                runCatching { cameraPermLauncher.launch(Manifest.permission.CAMERA) }
+                    .onFailure { err ->
+                        appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                            "Unable to request camera permission: ${err.message}"
+                    }
+            }
+        }
+
+        override fun requestMicPermission() {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                appContainer.micPermissionEvent.value = System.currentTimeMillis() to true
+            } else {
+                runCatching { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    .onFailure { err ->
+                        appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                            "Unable to request microphone permission: ${err.message}"
+                    }
+            }
+        }
+
+        override fun launchSystemVoiceInput() {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your coding prompt...")
+            }
+            runCatching {
+                systemVoiceLauncher.launch(intent)
+            }.onFailure {
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                    "No speech recognition app found. Install Google app or Speech Services by Google."
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        appContainer = (application as DonzyxApplication).container
+        pendingImageTarget = savedInstanceState?.getString(KEY_PENDING_IMG_TARGET)
+            ?: appContainer.keystore.getString(KEY_PENDING_IMG_TARGET)
+            ?: "chat"
+        pendingCameraFileUri = savedInstanceState?.getString(KEY_PENDING_CAM_URI)?.let { Uri.parse(it) }
+            ?: appContainer.keystore.getString(KEY_PENDING_CAM_URI)?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+
+        // Frame-0 ActivityResult registration BEFORE setContent so results survive low-RAM recreation!
+        photoPickerLauncher = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            deliverPickedImage(uri)
+        }
+        getContentImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            deliverPickedImage(uri)
+        }
+        openDocImageLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                deliverPickedImage(uri)
+            }
+        }
+        takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val uri = pendingCameraFileUri
+            pendingCameraFileUri = null
+            appContainer.keystore.remove(KEY_PENDING_CAM_URI)
+            if (ok && uri != null) {
+                appContainer.capturedCameraUri.value = uri
+            }
+        }
+        cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                launchCameraInternal()
+            } else {
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to
+                    "Camera permission denied. Enable Camera in App Settings."
+            }
+        }
+        micPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            appContainer.micPermissionEvent.value = System.currentTimeMillis() to granted
+        }
+        systemVoiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                appContainer.voiceTranscriptEvent.value = System.currentTimeMillis() to spoken
+            }
+        }
+
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val appContainer = (application as DonzyxApplication).container
         captureOAuthIntent(intent, appContainer)
 
+        val savedRoute = savedInstanceState?.getString(KEY_LAST_ROUTE)
+            ?.takeIf { it.isNotBlank() }
+            ?: appContainer.lastActiveRoute.value
+
         setContent {
-            CompositionLocalProvider(LocalAppContainer provides appContainer) {
-                // Wait for real DataStore read before mounting NavHost to prevent auto-back on recreation
-                val settingsOrNull by appContainer.settingsStore.settings.collectAsState(initial = null)
-                val settings = settingsOrNull
+            CompositionLocalProvider(
+                LocalAppContainer provides appContainer,
+                LocalActivityBridge provides activityBridge
+            ) {
+                // Mount NavHost immediately using warm snapshot / savedRoute so Activity recreation
+                // returning from Photo Picker, Camera, or Mic permission NEVER resets back to Home!
+                val initialSnap = remember { appContainer.settingsSnapshot.value ?: AppSettings() }
+                val settings by appContainer.settingsStore.settings.collectAsState(initial = initialSnap)
+                val hasSession = remember { appContainer.keystore.hasActiveSession() }
+                val startDest = remember {
+                    when {
+                        !hasSession -> Routes.SPLASH
+                        !savedRoute.isNullOrBlank() && savedRoute != Routes.SPLASH -> savedRoute
+                        settings.onboardingCompleted -> Routes.HOME
+                        else -> settings.currentOnboardingStep.route
+                    }
+                }
 
                 DonzyxTheme(
-                    themeMode = (settings ?: AppSettings()).themeMode,
-                    accentPreset = (settings ?: AppSettings()).accentPreset,
-                    editorFont = (settings ?: AppSettings()).editorFont,
-                    userReduceMotion = (settings ?: AppSettings()).reduceMotion
+                    themeMode = settings.themeMode,
+                    accentPreset = settings.accentPreset,
+                    editorFont = settings.editorFont,
+                    userReduceMotion = settings.reduceMotion
                 ) {
-                    if (settings == null) {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(DonzyxThemeTokens.colors.background),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = DonzyxThemeTokens.colors.accent)
-                        }
-                    } else {
-                        val hasSession = appContainer.keystore.hasActiveSession()
-                        val startDest = remember {
-                            when {
-                                !hasSession -> Routes.SPLASH
-                                settings.onboardingCompleted -> Routes.HOME
-                                else -> settings.currentOnboardingStep.route
-                            }
-                        }
-                        DonzyxAppRoot(startDestination = startDest)
-                    }
+                    DonzyxAppRoot(startDestination = startDest)
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        appContainer.lastActiveRoute.value?.let { outState.putString(KEY_LAST_ROUTE, it) }
+        outState.putString(KEY_PENDING_IMG_TARGET, pendingImageTarget)
+        pendingCameraFileUri?.toString()?.let { outState.putString(KEY_PENDING_CAM_URI, it) }
+    }
+
+    companion object {
+        private const val KEY_LAST_ROUTE = "donzyx_last_active_route"
+        private const val KEY_PENDING_IMG_TARGET = "donzyx_pending_img_target"
+        private const val KEY_PENDING_CAM_URI = "donzyx_pending_cam_uri"
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -133,8 +308,25 @@ private fun DonzyxAppRoot(startDestination: String) {
     val container = LocalAppContainer.current
     val navController = rememberNavController()
     val pendingOAuth by container.pendingOAuthUri.collectAsState()
+    val mediaErrorEvent by container.mediaLaunchErrorEvent.collectAsState()
     val reduced = DonzyxThemeTokens.reduceMotion
     var toast by remember { mutableStateOf<ToastMessage?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(navController) {
+        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, dest, _ ->
+            dest.route?.takeIf { it.isNotBlank() && !it.contains("{") }?.let { r ->
+                container.lastActiveRoute.value = r
+            }
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+
+    LaunchedEffect(mediaErrorEvent) {
+        val evt = mediaErrorEvent ?: return@LaunchedEffect
+        toast = ToastMessage(text = evt.second, isError = true, isSuccess = false)
+        container.mediaLaunchErrorEvent.value = null
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {

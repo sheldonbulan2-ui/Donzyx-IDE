@@ -6,13 +6,14 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.donzyx.ide.core.platform.LocalActivityBridge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
@@ -265,53 +266,27 @@ fun AiChatScreen(
         }
     }
 
-    val legacyPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) attachFromUri(uri, "gallery")
-    }
-    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) attachFromUri(uri, "gallery")
-    }
-    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = pendingCameraUri
-        if (ok && uri != null) attachFromUri(uri, "camera")
-    }
+    val bridge = LocalActivityBridge.current
+    val pickedChatImage by container.pickedChatImageUri.collectAsState()
+    val capturedCamUri by container.capturedCameraUri.collectAsState()
 
-    fun launchCameraInternal() {
-        runCatching {
-            val photoDir = File(context.cacheDir, "camera").apply { mkdirs() }
-            val photoFile = File(photoDir, "capture_${System.currentTimeMillis()}.jpg")
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
-            pendingCameraUri = uri
-            takePhotoLauncher.launch(uri)
-        }.onFailure { err ->
-            onToast("Camera unavailable: ${err.message ?: "no camera app"}", true)
-        }
+    LaunchedEffect(pickedChatImage) {
+        val uri = pickedChatImage ?: return@LaunchedEffect
+        container.pickedChatImageUri.value = null
+        attachFromUri(uri, "gallery")
     }
-
-    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            launchCameraInternal()
-        } else {
-            onToast("Camera permission required to take photos. Enable it in App Settings.", true)
-        }
+    LaunchedEffect(capturedCamUri) {
+        val uri = capturedCamUri ?: return@LaunchedEffect
+        container.capturedCameraUri.value = null
+        attachFromUri(uri, "camera")
     }
 
     fun openCameraSafe() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            launchCameraInternal()
-        } else {
-            cameraPermLauncher.launch(Manifest.permission.CAMERA)
-        }
+        Handler(Looper.getMainLooper()).postDelayed({ bridge.capturePhotoForChat() }, 120L)
     }
 
     fun openGallerySafe() {
-        val ok = runCatching {
-            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }.isSuccess
-        if (!ok) {
-            runCatching { legacyPickLauncher.launch("image/*") }
-                .onFailure { onToast("No photo picker available on this device", true) }
-        }
+        Handler(Looper.getMainLooper()).postDelayed({ bridge.pickImageForChat() }, 120L)
     }
 
     fun sendMessage(retryText: String? = null) {
@@ -1451,6 +1426,10 @@ fun VoiceCodingScreen(
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
+    val bridge = LocalActivityBridge.current
+    val micPermEvent by container.micPermissionEvent.collectAsState()
+    val voiceTranscriptEvent by container.voiceTranscriptEvent.collectAsState()
+
     DisposableEffect(Unit) {
         onDispose {
             runCatching { recognizer?.cancel() }
@@ -1459,102 +1438,89 @@ fun VoiceCodingScreen(
         }
     }
 
-    val systemVoiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        listening = false
-        statusText = "Ready"
-        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) {
-            transcript = spoken
-            onToast("Captured voice prompt", false)
-        }
-    }
-
     fun launchSystemVoiceDialog() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your coding prompt...")
-        }
-        runCatching {
-            systemVoiceLauncher.launch(intent)
-        }.onFailure {
-            statusText = "Unavailable"
-            onToast("No speech recognition app found on this device. Install Google app or Speech Services by Google.", true)
-        }
+        bridge.launchSystemVoiceInput()
     }
 
     fun friendlySpeechError(code: Int): String = when (code) {
         SpeechRecognizer.ERROR_AUDIO -> "Microphone audio recording error"
-        SpeechRecognizer.ERROR_CLIENT -> "Speech client error — try system voice popup"
+        SpeechRecognizer.ERROR_CLIENT -> "Direct speech unavailable — tap Use System Voice Input below"
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during speech recognition"
         SpeechRecognizer.ERROR_NO_MATCH -> "No speech detected — try speaking closer"
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy — tap again"
-        SpeechRecognizer.ERROR_SERVER -> "Speech service error — try again"
+        SpeechRecognizer.ERROR_SERVER -> "Speech service error — tap Use System Voice Input"
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Timed out waiting for speech"
         else -> "Speech error ($code)"
     }
 
     fun startSpeechInternal() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            // Fallback immediately to system voice dialog (works on more OEM ROMs!)
+        val hasService = runCatching {
+            SpeechRecognizer.isRecognitionAvailable(context) &&
+                context.packageManager.resolveService(Intent(RecognitionService.SERVICE_INTERFACE), 0) != null
+        }.getOrDefault(false)
+        if (!hasService) {
+            listening = false
+            statusText = "Ready (System Voice)"
+            onToast("Direct speech service unavailable on this device — opening System Voice Input", false)
             launchSystemVoiceDialog()
             return
         }
-        runCatching {
-            recognizer?.destroy()
-            val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    listening = true
-                    statusText = "Listening..."
-                }
-                override fun onBeginningOfSpeech() { statusText = "Hearing speech..." }
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {
-                    listening = false
-                    statusText = "Processing..."
-                }
-                override fun onError(error: Int) {
-                    listening = false
-                    statusText = "Ready"
-                    if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER) {
-                        onToast("${friendlySpeechError(error)}. Opening fallback...", false)
-                        launchSystemVoiceDialog()
-                    } else {
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                recognizer?.cancel()
+                recognizer?.destroy()
+                val sr = SpeechRecognizer.createSpeechRecognizer(context)
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        listening = true
+                        statusText = "Listening..."
+                    }
+                    override fun onBeginningOfSpeech() { statusText = "Hearing speech..." }
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        listening = false
+                        statusText = "Processing..."
+                    }
+                    override fun onError(error: Int) {
+                        listening = false
+                        statusText = "Ready"
+                        // Never auto-launch an external Activity in a loop; let user tap System Voice Input cleanly
                         onToast(friendlySpeechError(error), error != SpeechRecognizer.ERROR_NO_MATCH)
                     }
+                    override fun onResults(results: Bundle?) {
+                        listening = false
+                        statusText = "Ready"
+                        transcript = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: transcript
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!p.isNullOrBlank()) transcript = p
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 }
-                override fun onResults(results: Bundle?) {
-                    listening = false
-                    statusText = "Ready"
-                    transcript = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: transcript
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!p.isNullOrBlank()) transcript = p
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                recognizer = sr
+                listening = true
+                statusText = "Listening..."
+                sr.startListening(intent)
+            }.onFailure { err ->
+                listening = false
+                statusText = "Ready"
+                onToast("Direct mic unavailable (${err.message ?: "error"}). Tap Use System Voice Input below.", true)
             }
-            recognizer = sr
-            sr.startListening(intent)
-        }.onFailure { err ->
-            listening = false
-            statusText = "Ready"
-            onToast("Direct mic failed (${err.message ?: "error"}). Opening system voice...", false)
-            launchSystemVoiceDialog()
         }
     }
 
-    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
+    LaunchedEffect(micPermEvent) {
+        val evt = micPermEvent ?: return@LaunchedEffect
+        container.micPermissionEvent.value = null
+        if (evt.second) {
             startSpeechInternal()
         } else {
             val activity = context as? androidx.fragment.app.FragmentActivity
@@ -1568,11 +1534,20 @@ fun VoiceCodingScreen(
         }
     }
 
+    LaunchedEffect(voiceTranscriptEvent) {
+        val evt = voiceTranscriptEvent ?: return@LaunchedEffect
+        container.voiceTranscriptEvent.value = null
+        listening = false
+        statusText = "Ready"
+        transcript = evt.second
+        onToast("Captured voice prompt", false)
+    }
+
     fun startListening() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startSpeechInternal()
         } else {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            bridge.requestMicPermission()
         }
     }
 
@@ -1594,6 +1569,17 @@ fun VoiceCodingScreen(
         Spacer(Modifier.height(DonzyxSpacing.md))
         DonzyxCard(modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.lg)) {
             Text("\"$transcript\"", style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic), color = c.textPrimary)
+            if (transcript.isNotBlank() && !transcript.startsWith("Tap the microphone button")) {
+                Spacer(Modifier.height(8.dp))
+                DonzyxButton(
+                    text = "Use in AI Chat",
+                    onClick = {
+                        container.pendingAiPrompt.value = transcript
+                        onBack()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         Spacer(Modifier.height(DonzyxSpacing.xl))
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {

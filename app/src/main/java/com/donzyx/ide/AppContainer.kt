@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import com.donzyx.ide.core.auth.AuthService
 import com.donzyx.ide.core.data.database.AppDatabase
+import com.donzyx.ide.core.data.datastore.AppSettings
 import com.donzyx.ide.core.data.datastore.SettingsDataStore
 import com.donzyx.ide.core.data.manifests.ManifestRepository
 import com.donzyx.ide.core.logging.DonzyxLogger
@@ -60,6 +61,14 @@ class AppContainer(val context: Context) {
     val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
     val pendingAiPrompt = MutableStateFlow<String?>(null)
+    val lastActiveRoute = MutableStateFlow<String?>(null)
+    val pickedChatImageUri = MutableStateFlow<Uri?>(null)
+    val pickedProfileAvatarUri = MutableStateFlow<Uri?>(null)
+    val capturedCameraUri = MutableStateFlow<Uri?>(null)
+    val micPermissionEvent = MutableStateFlow<Pair<Long, Boolean>?>(null)
+    val voiceTranscriptEvent = MutableStateFlow<Pair<Long, String>?>(null)
+    val mediaLaunchErrorEvent = MutableStateFlow<Pair<Long, String>?>(null)
+    val settingsSnapshot = MutableStateFlow<AppSettings?>(null)
     val chatTurnController = ChatTurnController(
         chatDao = database.chatDao(),
         openCodeConfigDir = prootRuntime.donzyxConfigDir,
@@ -147,6 +156,9 @@ class AppContainer(val context: Context) {
                 terminalManager.activeDistroId = activeDistro
             }
             seedDefaultsIfEmpty()
+        }
+        appScope.launch {
+            settingsStore.settings.collect { settingsSnapshot.value = it }
         }
     }
 

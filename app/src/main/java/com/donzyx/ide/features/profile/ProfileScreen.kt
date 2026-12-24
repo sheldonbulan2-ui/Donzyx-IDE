@@ -3,9 +3,9 @@ package com.donzyx.ide.features.profile
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import android.os.Handler
+import android.os.Looper
+import com.donzyx.ide.core.platform.LocalActivityBridge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -134,7 +134,7 @@ fun ProfileScreen(
                     }
                     val opts = BitmapFactory.Options().apply {
                         inSampleSize = sample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inPreferredConfig = Bitmap.Config.RGB_565
                     }
                     val decoded = context.contentResolver.openInputStream(uri)?.use {
                         BitmapFactory.decodeStream(it, null, opts)
@@ -168,21 +168,17 @@ fun ProfileScreen(
         }
     }
 
-    val legacyPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) saveAvatarFromUri(uri)
-    }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) saveAvatarFromUri(uri)
+    val bridge = LocalActivityBridge.current
+    val pickedAvatar by container.pickedProfileAvatarUri.collectAsState()
+
+    LaunchedEffect(pickedAvatar) {
+        val uri = pickedAvatar ?: return@LaunchedEffect
+        container.pickedProfileAvatarUri.value = null
+        saveAvatarFromUri(uri)
     }
 
     fun openPhotoPicker() {
-        val ok = runCatching {
-            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }.isSuccess
-        if (!ok) {
-            runCatching { legacyPicker.launch("image/*") }
-                .onFailure { onToast("No photo picker found on this device", true) }
-        }
+        Handler(Looper.getMainLooper()).post { bridge.pickImageForProfile() }
     }
 
     val initials = remember(settings.displayName, email) {
