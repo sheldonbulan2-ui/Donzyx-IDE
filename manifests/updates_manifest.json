@@ -1,13 +1,13 @@
 {
-  "latestVersion": "2.9.0-stable",
-  "latestVersionCode": 1128,
+  "latestVersion": "2.10.0-stable",
+  "latestVersionCode": 1129,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-24",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.9.0-release.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/main/releases/Donzyx-IDE-v2.10.0-release.apk",
   "changelog": [
-    "Signed R8-shrunk release build (isMinifyEnabled + isShrinkResources) with local release keystore, expanded ProGuard rules, and pruned legacy committed APKs in releases/ (keeping only v2.9.0-release.apk)",
-    "Real visible Phone Storage/donzyxideprojects workspace refactor (with optional SAF OpenDocumentTree fallback), ghost-project disk pruning + live file counts, and noexec fix (C++ compiles/executes from /tmp, Python checks PRoot venvs first)",
-    "Phone Control (Pro Mode-exclusive, zero-retention RAM-only): Shizuku 1-tap setup, MediaProjection ImageReader fallback, Accessibility ACTION_SET_TEXT fallback, dynamic Android 14-15 foregroundServiceType, FLAG_NOT_FOCUSABLE bubble with left/right snap + red X dismiss zone, vector arrow callouts, continuous voice listening + early intent steering, and theme-aware safety dialog",
-    "MultiProtocolAiClient (OpenAI + Gemini REST + Anthropic + vision) wired into AiAutoFixRunner, ProSlotRouter, and PhoneControlAgentLoop; real PRoot auto-recompile verification hook in 5-cycle ProAgenticRunner; on-demand llama-server binary download; local APK toolchain setup; reactive StateFlow Pro Mode badges; real scaffold toast wiring; and API 28-35 modernization (47/47 unit tests passed; Pro Mode remains strictly locked by default)"
+    "Unlocked ALL Pro Mode & Phone Control features by default (with independent ON/OFF switches) and moved them into the new Subscription hub in the Dashboard drawer between AI Chat and Autonomous Agent",
+    "Redesigned AI Chat matching the clean Donzyx AI layout: line-numbered syntax-tinted dark code cards with Copy/Expand, Proposed Edit card with View Diff + Apply Edit, User Prompt card with Edit + Retry pills, and live task checklist",
+    "Per-project separate AI chat history (observeActiveThreadsForProject) with automatic file generation into Phone Storage/donzyxideprojects/<slug>/, plus template-free AI-first New Project wizard",
+    "Removed Local AI (.gguf), Free AI Relay, and legacy AI Slots / Quality Auto-Fix UI — clean custom BYOK API keys only (OpenRouter, OpenAI, Gemini, Anthropic, OpenAI-compatible); 47/47 unit tests passed"
   ]
 }

@@ -547,20 +547,24 @@ fun AiSetupScreen(
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(0) }
-    var freeModels by remember { mutableStateOf<List<FreeModelEntry>>(emptyList()) }
-    var localModels by remember { mutableStateOf<List<LocalModelEntry>>(emptyList()) }
-    var selectedId by remember { mutableStateOf("gemini-3.5-flash-lite") }
-    var selectedName by remember { mutableStateOf("Gemini 3.5 Flash Lite") }
+    val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
+    var selectedId by remember { mutableStateOf("custom-byok") }
+    var selectedName by remember { mutableStateOf("Custom API Key") }
 
     LaunchedEffect(Unit) {
         container.settingsStore.setOnboardingStep(OnboardingStep.AI_SETUP)
-        freeModels = container.manifestRepo.loadFreeModels().models
-        localModels = container.manifestRepo.loadLocalModels().models
+    }
+
+    LaunchedEffect(customProviders) {
+        val first = customProviders.firstOrNull { it.enabled }
+        if (first != null && selectedId == "custom-byok") {
+            selectedId = first.id
+            selectedName = first.modelId.ifBlank { first.name }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
-        DonzyxTopBar(title = "AI Engine Setup", onBack = onBack)
+        DonzyxTopBar(title = "API Key Setup", onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -568,62 +572,50 @@ fun AiSetupScreen(
                 .padding(DonzyxSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
-            Text("Choose Default AI Engine", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                listOf("Free Relay/Tier", "Local .gguf", "Custom BYOK").forEachIndexed { idx, label ->
-                    FilterChip(
-                        selected = tab == idx,
-                        onClick = { tab = idx },
-                        label = { Text(label) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = c.accent, selectedLabelColor = Color.White)
-                    )
-                }
-            }
-            when (tab) {
-                0 -> freeModels.forEach { m ->
+            Text("Connect Your AI Provider", style = MaterialTheme.typography.headlineSmall, color = c.textPrimary)
+            Text(
+                "Add your own API key (OpenRouter, OpenAI, Gemini, Anthropic, Groq, or any OpenAI-compatible endpoint). Keys are encrypted with Android Keystore.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.textSecondary
+            )
+
+            if (customProviders.isNotEmpty()) {
+                customProviders.forEach { p ->
                     DonzyxCard(
-                        highlighted = selectedId == m.id,
-                        onClick = { selectedId = m.id; selectedName = m.name },
+                        highlighted = selectedId == p.id,
+                        onClick = {
+                            selectedId = p.id
+                            selectedName = p.modelId.ifBlank { p.name }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(m.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DonzyxBadge(m.provider, color = c.info)
-                            DonzyxBadge("Relay or Free Key", color = c.warning)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                                Text(p.modelId, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                            }
+                            DonzyxBadge(p.protocol, color = c.info)
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(m.description, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                     }
                 }
-                1 -> localModels.forEach { m ->
-                    DonzyxCard(
-                        highlighted = selectedId == m.id,
-                        onClick = { selectedId = m.id; selectedName = m.name },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(m.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DonzyxBadge("${m.sizeMb} MB", color = c.info)
-                            DonzyxBadge("${m.recommendedRamGb} GB RAM", color = c.warning)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(m.description, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                    }
-                }
-                else -> DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("Custom Endpoints (BYOK)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+            } else {
+                DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("No API Key Added Yet", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Connect OpenAI, Gemini REST, Anthropic Messages, OpenRouter, Groq, or a LAN Ollama server. Stored encrypted via Android Keystore.",
+                        "Tap Configure API Keys below to choose a provider and paste your API key. You can also configure this later in Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary
                     )
-                    Spacer(Modifier.height(DonzyxSpacing.md))
-                    DonzyxButton("Configure API Keys", variant = ButtonVariant.Secondary, onClick = onConfigureKeys)
                 }
             }
+
+            DonzyxButton(
+                text = "Configure API Keys",
+                variant = ButtonVariant.Secondary,
+                onClick = onConfigureKeys,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Column(modifier = Modifier.padding(DonzyxSpacing.lg)) {

@@ -28,6 +28,8 @@ private class InMemoryChatDao : ChatDao {
     override fun observeThreads(): Flow<List<ChatThreadEntity>> = threads
     override fun observeActiveThreads(): Flow<List<ChatThreadEntity>> =
         threads.map { list -> list.filter { !it.archived } }
+    override fun observeActiveThreadsForProject(projectId: String): Flow<List<ChatThreadEntity>> =
+        threads.map { list -> list.filter { !it.archived && it.projectId == projectId } }
     override fun observeArchivedThreads(): Flow<List<ChatThreadEntity>> =
         threads.map { list -> list.filter { it.archived } }
     override suspend fun getThreadById(threadId: String): ChatThreadEntity? =

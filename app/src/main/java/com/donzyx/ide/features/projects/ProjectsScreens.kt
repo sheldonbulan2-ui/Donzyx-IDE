@@ -105,18 +105,13 @@ fun ChooseProjectTypeScreen(
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
-    var selected by remember { mutableStateOf("WEB") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val proUnlocked by container.proUnlockedFlow.collectAsState()
     val proEnabled by container.proEnabledFlow.collectAsState()
-    var showProLockedSheet by remember { mutableStateOf(false) }
-    var showProScaffoldSheet by remember { mutableStateOf(false) }
-
-    val stacks = listOf(
-        Triple("WEB", "FULL WEB PROJECT", "Web Application / Site" to "HTML5 • CSS3 • JS • PHP 8.2 • Node.js • SQLite"),
-        Triple("APK", "ANDROID APK", "Native Android APK Package" to "Java/Kotlin • Gradle • AAPT2 • Keystore Sign"),
-        Triple("PYTHON", "PYTHON PROJECT", "Python Application & Scripts" to "Python 3.11+ • pip • VirtualEnv • Flask/FastAPI"),
-        Triple("CPP", "C++ NATIVE PROJECT", "C++ Native Application" to "C++17/20/23 • GCC/Clang • CMake • GDB")
-    )
+    var projectName by remember { mutableStateOf("my-donzyx-app") }
+    var buildPrompt by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(title = "New Project", onBack = onBack)
@@ -127,71 +122,68 @@ fun ChooseProjectTypeScreen(
                 .padding(DonzyxSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
-            Text("Choose Project Type", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
-            Text("Select language or platform for your on-device workspace", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+            Text("Create with Donzyx AI", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+            Text(
+                "No templates needed. Describe what you want to build and Donzyx AI creates the exact files directly inside Phone Storage/donzyxideprojects.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.textSecondary
+            )
+
+            DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)) {
+                    DonzyxTextField(
+                        value = projectName,
+                        onValueChange = { projectName = it },
+                        label = "Project Name",
+                        placeholder = "my-donzyx-app"
+                    )
+                    val safeSlug = remember(projectName) {
+                        ProjectStorageManager.sanitizeFolderName(projectName.ifBlank { "my-donzyx-app" })
+                    }
+                    Text(
+                        text = "Folder: Phone Storage/donzyxideprojects/$safeSlug",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.info
+                    )
+                    DonzyxTextField(
+                        value = buildPrompt,
+                        onValueChange = { buildPrompt = it },
+                        label = "What should the AI build?",
+                        placeholder = "Describe your website, app, script, or tool — AI will choose the right stack and generate the files.",
+                        singleLine = false
+                    )
+                }
+            }
 
             DonzyxCard(
                 modifier = Modifier.fillMaxWidth(),
-                borderColor = if (proUnlocked && proEnabled) c.accent else c.warning.copy(alpha = 0.55f),
-                onClick = {
-                    if (!proUnlocked || !proEnabled) {
-                        if (!proUnlocked) showProLockedSheet = true
-                        else {
-                            val ok = container.proModeLockManager.setProModeEnabled(true)
-                            if (ok) showProScaffoldSheet = true else showProLockedSheet = true
-                        }
-                    } else {
-                        showProScaffoldSheet = true
-                    }
-                }
+                borderColor = c.accent.copy(alpha = 0.45f)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Icon(
-                        imageVector = if (proUnlocked) Icons.Rounded.AutoAwesome else Icons.Rounded.Lock,
+                        imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = if (proUnlocked) c.accent else c.warning,
-                        modifier = Modifier.size(30.dp)
+                        tint = c.accent,
+                        modifier = Modifier.size(22.dp)
                     )
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Generate with Pro Mode AI", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                            DonzyxBadge(
-                                if (proUnlocked) (if (proEnabled) "ON" else "UNLOCKED") else "LOCKED",
-                                color = if (proUnlocked) c.accent else c.warning
-                            )
-                        }
                         Text(
-                            "Batched AI Architect + Golden Templates + Reviewer for Web & Android App projects",
+                            text = "Dedicated Project AI Chat",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = "This project gets its own separate chat history and auto-generates files inside its folder.",
                             style = MaterialTheme.typography.labelSmall,
                             color = c.textSecondary
                         )
                     }
-                }
-            }
-
-            stacks.forEach { (key, pill, pair) ->
-                val color = StackColors.colorFor(key)
-                val icon = when (key) {
-                    "WEB" -> Icons.Rounded.Language
-                    "APK" -> Icons.Rounded.Android
-                    "PYTHON" -> Icons.Rounded.Code
-                    else -> Icons.Rounded.Settings
-                }
-                DonzyxCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    highlighted = selected == key,
-                    borderColor = if (selected == key) color else color.copy(alpha = 0.35f),
-                    onClick = { selected = key }
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.lg)) {
-                        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(44.dp))
-                        Column(Modifier.weight(1f)) {
-                            DonzyxBadge(pill, color = color)
-                            Spacer(Modifier.height(6.dp))
-                            Text(pair.first, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                            Spacer(Modifier.height(2.dp))
-                            Text(pair.second, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
-                        }
+                    if (proUnlocked && proEnabled) {
+                        DonzyxBadge("PRO ON", color = c.accent)
                     }
                 }
             }
@@ -202,38 +194,58 @@ fun ChooseProjectTypeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
             ) {
-                Text("Each template initializes a working workspace with AI context.", style = MaterialTheme.typography.labelSmall, color = c.textSecondary, modifier = Modifier.weight(1f))
                 DonzyxButton(
-                    text = "Continue",
+                    text = if (creating) "Creating..." else "Create & Open AI Chat",
+                    loading = creating,
+                    enabled = !creating && projectName.isNotBlank(),
                     trailingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
                     onClick = {
-                        val route = when (selected) {
-                            "WEB" -> Routes.CONFIG_WEB
-                            "APK" -> Routes.CONFIG_APK
-                            "PYTHON" -> Routes.CONFIG_PYTHON
-                            else -> Routes.CONFIG_CPP
+                        creating = true
+                        scope.launch {
+                            val cleanName = projectName.trim().ifBlank { "my-donzyx-app" }
+                            val slug = ProjectStorageManager.sanitizeFolderName(cleanName)
+                            val inferredStack = when {
+                                buildPrompt.contains("android", true) || buildPrompt.contains("apk", true) || buildPrompt.contains("kotlin", true) -> "APK"
+                                buildPrompt.contains("python", true) || buildPrompt.contains("flask", true) || buildPrompt.contains("fastapi", true) -> "PYTHON"
+                                buildPrompt.contains("c++", true) || buildPrompt.contains("cpp", true) || buildPrompt.contains("cmake", true) -> "CPP"
+                                else -> "WEB"
+                            }
+                            val createdDir = withContext(Dispatchers.IO) {
+                                container.projectStorageManager.ensureRootDirectoryExists(context)
+                                val dir = File(container.projectStorageManager.rootProjectsDir, slug)
+                                dir.mkdirs()
+                                dir
+                            }
+                            val projectId = "proj-${System.currentTimeMillis()}"
+                            val entity = ProjectEntity(
+                                id = projectId,
+                                name = cleanName,
+                                stack = inferredStack,
+                                template = "AI Custom",
+                                rootPath = createdDir.absolutePath,
+                                entryFile = "",
+                                fileCount = 0,
+                                statusText = "Ready for AI"
+                            )
+                            withContext(Dispatchers.IO) {
+                                container.database.projectDao().upsert(entity)
+                                container.settingsStore.setActiveProject(projectId)
+                            }
+                            container.chatTurnController.startFreshChat()
+                            val trimmedPrompt = buildPrompt.trim()
+                            if (trimmedPrompt.isNotEmpty()) {
+                                container.pendingAiPrompt.value =
+                                    "Create the files needed inside this project ($cleanName) for the following request:\n$trimmedPrompt"
+                            }
+                            creating = false
+                            onToast("Created $cleanName", false)
+                            onSelectStack(Routes.AI_CHAT)
                         }
-                        onSelectStack(route)
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
-    }
-
-    if (showProLockedSheet) {
-        ProModeLockedSheet(
-            onDismiss = { showProLockedSheet = false },
-            onUpgradeClicked = { container.proModeLockManager.triggerUpgrade() }
-        )
-    }
-
-    if (showProScaffoldSheet) {
-        ProScaffoldSheet(
-            onCreated = { onSelectStack(Routes.PROJECTS) },
-            onBlocked = { showProLockedSheet = true },
-            onToast = onToast,
-            onDismiss = { showProScaffoldSheet = false }
-        )
     }
 }
 

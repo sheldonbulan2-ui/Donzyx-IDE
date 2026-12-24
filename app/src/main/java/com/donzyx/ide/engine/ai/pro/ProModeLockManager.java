@@ -23,7 +23,17 @@ public class ProModeLockManager {
     }
 
     /**
-     * Default strict verifier keeping Pro Mode locked until live billing/auth verification is wired.
+     * Default verifier keeping Pro Mode unlocked for all users.
+     */
+    public static class UnlockedEntitlementVerifier implements ProEntitlementVerifier {
+        @Override
+        public boolean verifyEntitlement() {
+            return true;
+        }
+    }
+
+    /**
+     * Strict locked verifier kept for explicit entitlement-gate testing or future billing hookup.
      */
     public static class LockedEntitlementVerifier implements ProEntitlementVerifier {
         @Override
@@ -66,7 +76,7 @@ public class ProModeLockManager {
     }
 
     public ProModeLockManager(Context context) {
-        this(context, new LockedEntitlementVerifier());
+        this(context, new UnlockedEntitlementVerifier());
     }
 
     public ProModeLockManager(Context context, ProEntitlementVerifier verifier) {

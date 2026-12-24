@@ -1284,18 +1284,7 @@ fun StackConsoleScreen(
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                if (tab?.lastExitCode != null && tab.lastExitCode != 0 && project != null) {
-                    DonzyxButton(
-                        text = if (fixRunning) "Fixing..." else "Quality Auto-Fix",
-                        variant = ButtonVariant.Secondary,
-                        loading = fixRunning,
-                        leadingIcon = Icons.Rounded.AutoFixHigh,
-                        enabled = !fixRunning && tab.running != true,
-                        onClick = ::triggerQualityAutoFix
-                    )
-                } else {
-                    DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
-                }
+                DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
                 DonzyxButton(
                     text = when {
                         tab?.running == true -> if (mode == "PYTHON") "Running..." else "Compiling..."
@@ -1585,10 +1574,13 @@ fun TerminalScreen(
                 horizontalArrangement = Arrangement.End
             ) {
                 DonzyxButton(
-                    text = "Quality Auto-Fix (${activeProject.entryFile.substringAfterLast('/')})",
+                    text = "Ask AI to Fix",
                     variant = ButtonVariant.Secondary,
                     leadingIcon = Icons.Rounded.AutoFixHigh,
-                    onClick = ::triggerTerminalAutoFix
+                    onClick = {
+                        container.pendingAiPrompt.value = container.terminalManager.buildAiErrorContext(activeTab.id)
+                        onAskAi()
+                    }
                 )
             }
         }

@@ -85,6 +85,7 @@ import com.donzyx.ide.features.settings.DbAndGitScreen
 import com.donzyx.ide.features.settings.McpServersScreen
 import com.donzyx.ide.features.settings.SettingsHubScreen
 import com.donzyx.ide.features.settings.SkillsPluginsScreen
+import com.donzyx.ide.features.subscription.SubscriptionScreen
 import kotlinx.coroutines.delay
 import java.net.URLDecoder
 
@@ -712,6 +713,13 @@ private fun DonzyxAppRoot(startDestination: String) {
             }
             composable(Routes.AI_CHAT) {
                 AiChatScreen(
+                    onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } },
+                    onToast = showToast
+                )
+            }
+            composable(Routes.SUBSCRIPTION) {
+                SubscriptionScreen(
+                    onBack = { navController.popBackStack() },
                     onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } },
                     onToast = showToast
                 )

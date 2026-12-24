@@ -41,6 +41,7 @@ object Routes {
     // Group D — Terminal, AI Chat, Agent, Diff, Voice & Models
     const val TERMINAL = "terminal"
     const val AI_CHAT = "ai_chat"
+    const val SUBSCRIPTION = "subscription"
     const val AI_AGENT = "ai_agent"
     const val DIFF_VIEWER = "diff_viewer/{snapshotId}"
     fun diffViewer(snapshotId: String = "latest") = "diff_viewer/$snapshotId"

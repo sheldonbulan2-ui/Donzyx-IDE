@@ -34,6 +34,9 @@ interface ChatDao {
     @Query("SELECT * FROM chat_threads WHERE archived = 0 ORDER BY updatedAtMs DESC")
     fun observeActiveThreads(): Flow<List<ChatThreadEntity>>
 
+    @Query("SELECT * FROM chat_threads WHERE archived = 0 AND projectId = :projectId ORDER BY updatedAtMs DESC")
+    fun observeActiveThreadsForProject(projectId: String): Flow<List<ChatThreadEntity>>
+
     @Query("SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updatedAtMs DESC")
     fun observeArchivedThreads(): Flow<List<ChatThreadEntity>>
 

@@ -24,7 +24,11 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -199,29 +203,35 @@ fun FormattedAiMessage(
                     }
                 }
                 is OutputBlock.CodeCard -> {
-                    val lineCount = remember(block.code) { block.code.lines().size }
+                    val codeLines = remember(block.code) { block.code.lines() }
+                    val lineCount = codeLines.size
+                    var expanded by remember(block.label, lineCount) { mutableStateOf(false) }
+                    val shownLines = if (expanded || lineCount <= 40) codeLines else codeLines.take(40)
                     Surface(
-                        shape = RoundedCornerShape(DonzyxRadii.sm),
-                        color = Color(0xFF0A0E17),
-                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF0F172A),
+                        border = BorderStroke(1.dp, Color(0xFF243247)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFF111827))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .background(Color(0xFF1A2538))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (block.isFileEdit) {
-                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                }
+                                Icon(
+                                    Icons.Rounded.Description,
+                                    contentDescription = null,
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "${block.label} • $lineCount line${if (lineCount == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF93C5FD),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color(0xFFF1F5F9),
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
@@ -230,22 +240,67 @@ fun FormattedAiMessage(
                                         cm.setPrimaryClip(ClipData.newPlainText(block.label, block.code))
                                         onToast("Copied ${block.label}", false)
                                     },
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = Color(0xFFCBD5E1), modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = Color(0xFFCBD5E1), modifier = Modifier.size(15.dp))
+                                }
+                                if (lineCount > 40) {
+                                    IconButton(
+                                        onClick = { expanded = !expanded },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInFull, contentDescription = if (expanded) "Collapse" else "Expand", tint = Color(0xFFCBD5E1), modifier = Modifier.size(15.dp))
+                                    }
                                 }
                             }
-                            Text(
-                                text = block.code,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                                color = Color(0xFFE5E7EB),
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp)
-                            )
+                                    .padding(vertical = 10.dp, horizontal = 8.dp)
+                            ) {
+                                // Line number gutter
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier.padding(end = 10.dp)
+                                ) {
+                                    shownLines.forEachIndexed { idx, _ ->
+                                        Text(
+                                            text = "${idx + 1}",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 17.sp,
+                                            color = Color(0xFF64748B)
+                                        )
+                                    }
+                                }
+                                // Syntax-tinted code body
+                                Column {
+                                    shownLines.forEach { line ->
+                                        Text(
+                                            text = highlightCodeLine(line),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 17.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (!expanded && lineCount > 40) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xFF162033))
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Showing 40 of $lineCount lines — tap expand icon",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF93C5FD)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -298,6 +353,35 @@ fun FormattedAiMessage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun highlightCodeLine(line: String) = buildAnnotatedString {
+    val trimmed = line.trimStart()
+    when {
+        trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("/*") || trimmed.startsWith("*") -> {
+            withStyle(SpanStyle(color = Color(0xFF6B8A7A))) { append(line) }
+        }
+        else -> {
+            val pattern = Regex("""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|</?[a-zA-Z0-9_:-]+|\b(if|else|return|function|fun|val|var|class|interface|import|package|public|private|require_once|include|const|let|def|for|while|try|catch|new|async|await|echo|true|false|null)\b)""")
+            var cursor = 0
+            for (m in pattern.findAll(line)) {
+                if (m.range.first > cursor) {
+                    withStyle(SpanStyle(color = Color(0xFFE2E8F0))) { append(line.substring(cursor, m.range.first)) }
+                }
+                val tok = m.value
+                val color = when {
+                    tok.startsWith("\"") || tok.startsWith("'") -> Color(0xFFFDE68A)
+                    tok.startsWith("<") -> Color(0xFF7DD3FC)
+                    else -> Color(0xFFC084FC)
+                }
+                withStyle(SpanStyle(color = color)) { append(tok) }
+                cursor = m.range.last + 1
+            }
+            if (cursor < line.length) {
+                withStyle(SpanStyle(color = Color(0xFFE2E8F0))) { append(line.substring(cursor)) }
             }
         }
     }

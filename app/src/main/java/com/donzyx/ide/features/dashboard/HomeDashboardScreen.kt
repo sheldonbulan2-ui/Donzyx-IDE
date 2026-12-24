@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -151,6 +152,7 @@ fun HomeDashboardScreen(
                     Triple("Profile & Archived Chats", Icons.Rounded.Person, Routes.PROFILE),
                     Triple("Projects Workspace", Icons.Rounded.Folder, Routes.PROJECTS),
                     Triple("AI Chat", Icons.Rounded.AutoAwesome, Routes.AI_CHAT),
+                    Triple("Subscription", Icons.Rounded.WorkspacePremium, Routes.SUBSCRIPTION),
                     Triple("Autonomous Agent", Icons.Rounded.Code, Routes.AI_AGENT),
                     Triple("Terminal & Logs", Icons.Rounded.Terminal, Routes.TERMINAL),
                     Triple("Local Web Server", Icons.Rounded.Language, Routes.webServer("active")),
