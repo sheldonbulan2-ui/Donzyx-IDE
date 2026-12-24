@@ -46,6 +46,24 @@ public class ProModeLockManager {
     private volatile boolean enabled = false;
     private final boolean debugBuildAllowed;
     private volatile boolean debugUnlocked = false;
+    private final java.util.concurrent.CopyOnWriteArrayList<Runnable> stateListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public void addStateListener(Runnable listener) {
+        if (listener != null) stateListeners.add(listener);
+    }
+
+    public void removeStateListener(Runnable listener) {
+        if (listener != null) stateListeners.remove(listener);
+    }
+
+    private void notifyStateListeners() {
+        for (Runnable r : stateListeners) {
+            try {
+                r.run();
+            } catch (Exception ignored) {
+            }
+        }
+    }
 
     public ProModeLockManager(Context context) {
         this(context, new LockedEntitlementVerifier());
@@ -101,6 +119,7 @@ public class ProModeLockManager {
         if (!this.unlocked) {
             this.enabled = false;
         }
+        notifyStateListeners();
         return this.unlocked;
     }
 
@@ -132,9 +151,11 @@ public class ProModeLockManager {
     public synchronized boolean setProModeEnabled(boolean wantEnabled) {
         if (!unlocked) {
             this.enabled = false;
+            notifyStateListeners();
             return false;
         }
         this.enabled = wantEnabled;
+        notifyStateListeners();
         return this.enabled;
     }
 

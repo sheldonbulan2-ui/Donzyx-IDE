@@ -528,18 +528,18 @@ fun ApkBuilderScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             DonzyxButton(
-                                text = "Install JDK 17",
+                                text = "Setup Local APK Tools",
                                 leadingIcon = Icons.Rounded.Download,
                                 onClick = {
                                     scope.launch {
                                         val installCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
-                                            "apk add --no-cache openjdk17"
+                                            "apk update && apk add --no-cache openjdk17 gradle"
                                         } else {
-                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless gradle"
+                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner gradle"
                                         }
                                         container.terminalManager.executeCommand("bash", installCmd)
-                                        toolchainLog = "Install running in Terminal > bash tab."
-                                        onToast("Started JDK 17 install in Terminal", false)
+                                        toolchainLog = "Install running in Terminal > bash tab (build outputs use /tmp/donzyx_apk_build to avoid noexec)."
+                                        onToast("Started local APK toolchain setup in Terminal", false)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -647,7 +647,7 @@ fun LocalWebServerScreen(
     }
 
     fun startOrRestart() {
-        val dir = project?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir
+        val dir = project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir
         val port = portText.filter(Char::isDigit).toIntOrNull() ?: 8080
         starting = true
         scope.launch {
@@ -1025,8 +1025,9 @@ fun StackConsoleScreen(
     fun runPrimary() {
         val cwd = project?.let { File(it.rootPath) }
         val srcQ = shellQuote(activeSourceFile)
+        val projSlug = (project?.name ?: "default").replace(Regex("[^A-Za-z0-9._-]"), "_")
         val cmd = if (mode == "PYTHON") {
-            "if [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u $srcQ; else python3 -u $srcQ; fi"
+            "if [ -x /root/.donzyx_venvs/$projSlug/bin/python3 ]; then /root/.donzyx_venvs/$projSlug/bin/python3 -u $srcQ; elif [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u $srcQ; else python3 -u $srcQ; fi"
         } else {
             val std = when (project?.cppStandard) {
                 "C++23" -> "23"
@@ -1040,7 +1041,8 @@ fun StackConsoleScreen(
                 else -> "g++"
             }
             val stdFlag = if (isC) "-std=c17" else "-std=c++$std"
-            "mkdir -p build && $compilerBin $stdFlag -Iinclude -Wall -Wextra $srcQ -o build/app && ./build/app"
+            // Output compiled binary to PRoot /tmp so /storage/emulated/0 (noexec) never blocks execution!
+            "mkdir -p /tmp/donzyx_cpp_out && $compilerBin $stdFlag -Iinclude -Wall -Wextra $srcQ -o /tmp/donzyx_cpp_out/$projSlug && /tmp/donzyx_cpp_out/$projSlug"
         }
         scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
     }

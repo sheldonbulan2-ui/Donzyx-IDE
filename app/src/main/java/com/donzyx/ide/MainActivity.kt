@@ -15,6 +15,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.donzyx.ide.core.platform.ActivityBridge
 import com.donzyx.ide.core.platform.LocalActivityBridge
+import com.donzyx.ide.core.storage.ProjectStorageManager
+import com.donzyx.ide.engine.phonecontrol.PhoneControlForegroundService
+import com.donzyx.ide.engine.phonecontrol.SafetyGuard
 import java.io.File
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -96,8 +99,12 @@ class MainActivity : FragmentActivity() {
     private lateinit var cameraPermLauncher: ActivityResultLauncher<String>
     private lateinit var micPermLauncher: ActivityResultLauncher<String>
     private lateinit var systemVoiceLauncher: ActivityResultLauncher<Intent>
+    private lateinit var legacyStoragePermLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var mediaProjectionLauncher: ActivityResultLauncher<Intent>
+    private lateinit var safTreeLauncher: ActivityResultLauncher<Uri?>
 
     private lateinit var appContainer: AppContainer
+    private val killSwitchTracker = SafetyGuard.KillSwitchTracker()
 
     private fun deliverPickedImage(uri: Uri?) {
         if (uri == null) return
@@ -187,6 +194,40 @@ class MainActivity : FragmentActivity() {
                     "No speech recognition app found. Install Google app or Speech Services by Google."
             }
         }
+
+        override fun requestStoragePermission() {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                ProjectStorageManager.requestStoragePermission(this@MainActivity)
+            } else {
+                legacyStoragePermLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    )
+                )
+            }
+        }
+
+        override fun requestMediaProjection() {
+            val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager
+            if (mpm == null) {
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to "MediaProjection unavailable on this device."
+                return
+            }
+            runCatching {
+                mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+            }.onFailure { err ->
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to "Screen capture request failed: ${err.message}"
+            }
+        }
+
+        override fun pickProjectTreeFolder() {
+            runCatching {
+                safTreeLauncher.launch(null)
+            }.onFailure { err ->
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to "Folder picker unavailable: ${err.message}"
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -237,6 +278,32 @@ class MainActivity : FragmentActivity() {
                 appContainer.voiceTranscriptEvent.value = System.currentTimeMillis() to spoken
             }
         }
+        legacyStoragePermLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val granted = ProjectStorageManager.hasStoragePermission(this)
+            appContainer.storagePermissionGranted.value = granted
+            if (granted) {
+                appContainer.projectStorageManager.ensureRootDirectoryExists(this)
+            }
+        }
+        mediaProjectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            if (res.resultCode == RESULT_OK && res.data != null) {
+                appContainer.screenVisionCaptureManager.setMediaProjectionConsent(this, res.resultCode, res.data)
+            } else {
+                appContainer.mediaLaunchErrorEvent.value = System.currentTimeMillis() to "Screen capture consent cancelled."
+            }
+        }
+        safTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                }
+                appContainer.keystore.putString("donzyx_saf_tree_uri", uri.toString())
+                appContainer.safTreeUri.value = uri.toString()
+            }
+        }
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -282,6 +349,31 @@ class MainActivity : FragmentActivity() {
         appContainer.lastActiveRoute.value?.let { outState.putString(KEY_LAST_ROUTE, it) }
         outState.putString(KEY_PENDING_IMG_TARGET, pendingImageTarget)
         pendingCameraFileUri?.toString()?.let { outState.putString(KEY_PENDING_CAM_URI, it) }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && ::appContainer.isInitialized) {
+            val now = System.currentTimeMillis()
+            val hit = when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> killSwitchTracker.onVolumeDownPress(now)
+                android.view.KeyEvent.KEYCODE_ESCAPE -> killSwitchTracker.onEscapePress(now)
+                else -> false
+            }
+            if (hit && appContainer.phoneControlAgentLoop.isRunning) {
+                PhoneControlForegroundService.stopSession(this)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val granted = ProjectStorageManager.hasStoragePermission(this)
+        appContainer.storagePermissionGranted.value = granted
+        if (granted) {
+            appContainer.projectStorageManager.ensureRootDirectoryExists(this)
+        }
     }
 
     companion object {
@@ -451,7 +543,8 @@ private fun DonzyxAppRoot(startDestination: String) {
             composable(Routes.PROJECT_TYPE) {
                 ChooseProjectTypeScreen(
                     onBack = { navController.popBackStack() },
-                    onSelectStack = { route -> navController.navigate(route) }
+                    onSelectStack = { route -> navController.navigate(route) },
+                    onToast = showToast
                 )
             }
             composable(Routes.CONFIG_WEB) {

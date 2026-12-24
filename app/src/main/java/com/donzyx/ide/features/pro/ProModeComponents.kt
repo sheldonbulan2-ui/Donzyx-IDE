@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -577,9 +578,14 @@ fun ProScaffoldSheet(
                         onBlocked("Pro Mode is locked or turned OFF.")
                         return@DonzyxButton
                     }
+                    if (!com.donzyx.ide.core.storage.ProjectStorageManager.hasStoragePermission(container.context)) {
+                        onToast("Grant Storage Access to Phone Storage/donzyxideprojects first", true)
+                        return@DonzyxButton
+                    }
+                    container.projectStorageManager.ensureRootDirectoryExists(container.context)
                     running = true
                     container.proScaffoldManager.scaffoldProject(
-                        container.prootRuntime.projectsDir,
+                        container.projectStorageManager.rootProjectsDir,
                         projectName,
                         category,
                         preset,
@@ -651,8 +657,8 @@ fun ProModeSettingsSection(
     val lockMgr = container.proModeLockManager
     val router = container.proSlotRouter
 
-    var unlocked by remember { mutableStateOf(lockMgr.isProUnlocked) }
-    var enabled by remember { mutableStateOf(lockMgr.isProModeEnabled) }
+    val unlocked by container.proUnlockedFlow.collectAsState()
+    val enabled by container.proEnabledFlow.collectAsState()
     var autoApply by remember { mutableStateOf(lockMgr.isAutoApplyApprovedEdits) }
     var slots by remember { mutableStateOf(router.allSlots) }
     var showRulesDialog by remember { mutableStateOf(false) }
@@ -693,11 +699,9 @@ fun ProModeSettingsSection(
                 checked = enabled && unlocked,
                 onCheckedChange = { want ->
                     if (!unlocked) {
-                        enabled = false
                         onLockedTap()
                     } else {
                         val applied = lockMgr.setProModeEnabled(want)
-                        enabled = applied
                         onToast(if (applied) "Pro Mode ON (${target.shortBadge()})" else "Pro Mode OFF", false)
                     }
                 }
@@ -832,6 +836,12 @@ fun ProModeSettingsSection(
             }
         }
     }
+
+    Spacer(Modifier.height(10.dp))
+    com.donzyx.ide.features.phonecontrol.PhoneControlSettingsCard(
+        onLockedTap = onLockedTap,
+        onToast = onToast
+    )
 
     if (showRulesDialog && activeProjectRoot != null) {
         ProRulesEditorDialog(

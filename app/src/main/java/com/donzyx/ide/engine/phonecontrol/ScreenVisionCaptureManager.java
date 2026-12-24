@@ -1,0 +1,333 @@
+package com.donzyx.ide.engine.phonecontrol;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Ephemeral in-memory screen & UI hierarchy capture engine.
+ * ZERO RETENTION GUARANTEE: NEVER writes screenshots, recordings, or XML dumps to disk.
+ * Downscales screenshots cleanly to <=1080px height JPEG 70%, converts to Base64,
+ * and immediately recycles Bitmaps and clears temporary byte buffers.
+ */
+public class ScreenVisionCaptureManager {
+    private static final int MAX_HEIGHT_PX = 1080;
+    private static final int JPEG_QUALITY = 70;
+    private static final Pattern NODE_PATTERN = Pattern.compile("<node\\s+([^>]+?)/?>");
+    private static final Pattern ATTR_PATTERN = Pattern.compile("(\\w[\\w-]*)=\"([^\"]*)\"");
+    private static final Pattern BOUNDS_PATTERN = Pattern.compile("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]");
+
+    public static class ScreenSnapshot {
+        public String base64Jpeg;
+        public String uiTreeJson;
+        public int screenWidth;
+        public int screenHeight;
+
+        public ScreenSnapshot(String base64Jpeg, String uiTreeJson, int screenWidth, int screenHeight) {
+            this.base64Jpeg = base64Jpeg != null ? base64Jpeg : "";
+            this.uiTreeJson = uiTreeJson != null ? uiTreeJson : "[]";
+            this.screenWidth = screenWidth;
+            this.screenHeight = screenHeight;
+        }
+
+        public void clear() {
+            this.base64Jpeg = "";
+            this.uiTreeJson = "[]";
+        }
+    }
+
+    private final ShizukuSetupManager shizuku;
+    private final RealTouchEngine touchEngine;
+    private volatile Context appContext;
+    private volatile int projectionResultCode = 0;
+    private volatile Intent projectionData = null;
+
+    public ScreenVisionCaptureManager(ShizukuSetupManager shizuku, RealTouchEngine touchEngine) {
+        this.shizuku = shizuku;
+        this.touchEngine = touchEngine;
+    }
+
+    public void setMediaProjectionConsent(Context context, int resultCode, Intent data) {
+        this.appContext = context != null ? context.getApplicationContext() : null;
+        this.projectionResultCode = resultCode;
+        this.projectionData = data;
+    }
+
+    public boolean hasMediaProjectionConsent() {
+        return appContext != null && projectionData != null;
+    }
+
+    public void clearMediaProjectionConsent() {
+        this.projectionData = null;
+        this.projectionResultCode = 0;
+    }
+
+    public ScreenSnapshot captureEphemeral() {
+        int[] sz = touchEngine.getScreenSize();
+        String base64 = "";
+        String uiTree = "[]";
+
+        IPhoneControlService svc = shizuku.getUserService();
+        if (svc != null) {
+            byte[] rawPng = null;
+            try {
+                rawPng = svc.captureScreenPng();
+                if (rawPng != null && rawPng.length > 0) {
+                    base64 = encodeAndRecycle(rawPng);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (rawPng != null) {
+                    Arrays.fill(rawPng, (byte) 0);
+                }
+            }
+
+            try {
+                String xml = svc.execCapture("uiautomator dump /dev/tty");
+                if (xml != null && !xml.isEmpty()) {
+                    uiTree = parseUiDumpXmlToJson(xml);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // Ephemeral MediaProjection ImageReader fallback when Shizuku is offline
+        if (base64.isEmpty() && hasMediaProjectionConsent()) {
+            base64 = captureViaMediaProjection(sz[0], sz[1]);
+        }
+
+        if ("[]".equals(uiTree)) {
+            PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+            if (acc != null) {
+                uiTree = acc.dumpUiTreeJson();
+            }
+        }
+
+        return new ScreenSnapshot(base64, uiTree, sz[0], sz[1]);
+    }
+
+    private String captureViaMediaProjection(int width, int height) {
+        Context ctx = appContext;
+        Intent data = projectionData;
+        if (ctx == null || data == null) return "";
+        MediaProjectionManager mpm = (MediaProjectionManager) ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) return "";
+
+        MediaProjection projection = null;
+        VirtualDisplay virtualDisplay = null;
+        ImageReader reader = null;
+        HandlerThread bgThread = null;
+        Bitmap rawBmp = null;
+        Bitmap scaled = null;
+        ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
+        try {
+            bgThread = new HandlerThread("donzyx-mp-cap");
+            bgThread.start();
+            Handler bgHandler = new Handler(bgThread.getLooper());
+            int capW = Math.max(1, width);
+            int capH = Math.max(1, height);
+            int dpi = ctx.getResources().getDisplayMetrics().densityDpi;
+            reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+            projection = mpm.getMediaProjection(projectionResultCode, data);
+            if (projection == null) return "";
+
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<String> encodedRef = new AtomicReference<>("");
+            ImageReader finalReader = reader;
+            reader.setOnImageAvailableListener(r -> {
+                if (latch.getCount() == 0) return;
+                Image img = null;
+                try {
+                    img = finalReader.acquireLatestImage();
+                    if (img == null) return;
+                    Image.Plane[] planes = img.getPlanes();
+                    ByteBuffer buf = planes[0].getBuffer();
+                    int pixelStride = planes[0].getPixelStride();
+                    int rowStride = planes[0].getRowStride();
+                    int rowPadding = rowStride - pixelStride * capW;
+                    Bitmap b = Bitmap.createBitmap(capW + rowPadding / pixelStride, capH, Bitmap.Config.ARGB_8888);
+                    b.copyPixelsFromBuffer(buf);
+                    Bitmap cropped = Bitmap.createBitmap(b, 0, 0, capW, capH);
+                    if (cropped != b) b.recycle();
+                    encodedRef.set(scaleCompressAndRecycle(cropped));
+                    latch.countDown();
+                } catch (Throwable ignored) {
+                } finally {
+                    if (img != null) img.close();
+                }
+            }, bgHandler);
+
+            virtualDisplay = projection.createVirtualDisplay(
+                    "donzyx_ephemeral_cap",
+                    capW, capH, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.getSurface(), null, bgHandler
+            );
+            latch.await(1500L, TimeUnit.MILLISECONDS);
+            return encodedRef.get();
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (virtualDisplay != null) {
+                try { virtualDisplay.release(); } catch (Exception ignored) {}
+            }
+            if (reader != null) {
+                try { reader.close(); } catch (Exception ignored) {}
+            }
+            if (projection != null) {
+                try { projection.stop(); } catch (Exception ignored) {}
+            }
+            if (bgThread != null) {
+                try { bgThread.quitSafely(); } catch (Exception ignored) {}
+            }
+            if (rawBmp != null && !rawBmp.isRecycled()) rawBmp.recycle();
+            if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+            jpegOut.reset();
+        }
+    }
+
+    private String scaleCompressAndRecycle(Bitmap source) {
+        Bitmap scaled = null;
+        ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
+        try {
+            if (source.getHeight() > MAX_HEIGHT_PX) {
+                float scale = (float) MAX_HEIGHT_PX / (float) source.getHeight();
+                int newW = Math.max(1, Math.round(source.getWidth() * scale));
+                scaled = Bitmap.createScaledBitmap(source, newW, MAX_HEIGHT_PX, true);
+                if (scaled != source) source.recycle();
+            } else {
+                scaled = source;
+            }
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut);
+            byte[] jpegBytes = jpegOut.toByteArray();
+            String encoded = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+            Arrays.fill(jpegBytes, (byte) 0);
+            return encoded;
+        } finally {
+            if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+            if (!source.isRecycled()) source.recycle();
+            jpegOut.reset();
+        }
+    }
+
+    private String encodeAndRecycle(byte[] rawPng) {
+        Bitmap decoded = null;
+        Bitmap scaled = null;
+        ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            decoded = BitmapFactory.decodeByteArray(rawPng, 0, rawPng.length, opts);
+            if (decoded == null) return "";
+
+            if (decoded.getHeight() > MAX_HEIGHT_PX) {
+                float scale = (float) MAX_HEIGHT_PX / (float) decoded.getHeight();
+                int newW = Math.max(1, Math.round(decoded.getWidth() * scale));
+                scaled = Bitmap.createScaledBitmap(decoded, newW, MAX_HEIGHT_PX, true);
+                if (scaled != decoded) {
+                    decoded.recycle();
+                    decoded = null;
+                }
+            } else {
+                scaled = decoded;
+                decoded = null;
+            }
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut);
+            byte[] jpegBytes = jpegOut.toByteArray();
+            String encoded = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+            Arrays.fill(jpegBytes, (byte) 0);
+            return encoded;
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+            if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+            jpegOut.reset();
+        }
+    }
+
+    /**
+     * Converts raw uiautomator XML output into a compact JSON array of visible interactive nodes.
+     */
+    public static String parseUiDumpXmlToJson(String xml) {
+        if (xml == null || xml.trim().isEmpty()) return "[]";
+        JSONArray arr = new JSONArray();
+        Matcher nm = NODE_PATTERN.matcher(xml);
+        while (nm.find() && arr.length() < 80) {
+            String attrs = nm.group(1);
+            String text = "";
+            String desc = "";
+            String resId = "";
+            String boundsRaw = "";
+            boolean clickable = false;
+
+            Matcher am = ATTR_PATTERN.matcher(attrs);
+            while (am.find()) {
+                String k = am.group(1);
+                String v = am.group(2);
+                switch (k) {
+                    case "text":
+                        text = v;
+                        break;
+                    case "content-desc":
+                        desc = v;
+                        break;
+                    case "resource-id":
+                        resId = v;
+                        break;
+                    case "bounds":
+                        boundsRaw = v;
+                        break;
+                    case "clickable":
+                        clickable = "true".equalsIgnoreCase(v);
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            if (!clickable && text.isEmpty() && desc.isEmpty()) continue;
+            Matcher bm = BOUNDS_PATTERN.matcher(boundsRaw);
+            if (!bm.find()) continue;
+            try {
+                int l = Integer.parseInt(bm.group(1));
+                int t = Integer.parseInt(bm.group(2));
+                int r = Integer.parseInt(bm.group(3));
+                int b = Integer.parseInt(bm.group(4));
+                if (r <= l || b <= t) continue;
+                JSONObject o = new JSONObject();
+                if (!text.isEmpty()) o.put("t", text);
+                if (!desc.isEmpty()) o.put("d", desc);
+                if (!resId.isEmpty()) o.put("id", resId);
+                o.put("c", clickable);
+                o.put("b", new JSONArray().put(l).put(t).put(r).put(b));
+                arr.put(o);
+            } catch (Exception ignored) {
+            }
+        }
+        return arr.toString();
+    }
+}

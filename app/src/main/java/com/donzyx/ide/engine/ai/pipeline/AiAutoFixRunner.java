@@ -236,8 +236,7 @@ public class AiAutoFixRunner {
     }
 
     private String callSlot(AiSlotManager.AiSlot slot, String systemPrompt, String userPrompt, double temperature) throws IOException, JSONException {
-        // Seamless built-in fallback: if user hasn't entered a custom BYOK key for this slot,
-        // route automatically through Donzyx Free Relay using the logged-in user session JWT.
+        String provider = slot.provider;
         String endpoint = slot.baseUrl;
         String apiKey = slot.apiKey;
         String model = slot.model;
@@ -246,48 +245,16 @@ public class AiAutoFixRunner {
             endpoint = (relayOverride != null && !relayOverride.trim().isEmpty())
                     ? relayOverride.trim()
                     : BuildConfig.FREE_RELAY_URL;
+            provider = "openai_compatible";
             apiKey = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN, "");
             if (model == null || model.isEmpty()) {
                 model = "gemini-3.5-flash-lite";
             }
         }
-        String url = endpoint.contains("/chat/completions")
-                ? endpoint
-                : endpoint.replaceAll("/+$", "") + "/chat/completions";
-
-        JSONArray messages = new JSONArray();
-        messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
-        messages.put(new JSONObject().put("role", "user").put("content", userPrompt));
-
-        JSONObject body = new JSONObject()
-                .put("model", model)
-                .put("temperature", temperature)
-                .put("max_tokens", slot.maxTokens)
-                .put("stream", false)
-                .put("messages", messages);
-
-        Request.Builder rb = new Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .post(RequestBody.create(body.toString(), JSON_MEDIA));
-        if (apiKey != null && !apiKey.trim().isEmpty()) {
-            rb.header("Authorization", "Bearer " + apiKey.trim());
-        }
-
-        try (Response resp = client.newCall(rb.build()).execute()) {
-            ResponseBody rbBody = resp.body();
-            String raw = rbBody != null ? rbBody.string() : "";
-            if (!resp.isSuccessful()) {
-                throw new IOException("HTTP " + resp.code() + ": " + truncate(raw, 220));
-            }
-            JSONObject obj = new JSONObject(raw);
-            JSONArray choices = obj.optJSONArray("choices");
-            if (choices == null || choices.length() == 0) {
-                throw new IOException("No choices returned by AI provider.");
-            }
-            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
-            return msg != null ? msg.optString("content", "") : "";
-        }
+        return MultiProtocolAiClient.call(
+                client, provider, endpoint, model, apiKey,
+                systemPrompt, userPrompt, null, temperature, slot.maxTokens
+        );
     }
 
     private void postProgress(Callback cb, int attempt, int maxAttempts, String slotName, String status, List<String> steps, int activeIdx) {

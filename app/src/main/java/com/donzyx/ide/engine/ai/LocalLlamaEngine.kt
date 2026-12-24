@@ -47,6 +47,31 @@ class LocalLlamaEngine(
     fun isLlamaRuntimeInstalled(): Boolean =
         File(nativeLibDir, "libllama-server.so").exists() || File(modelsDir.parentFile, "bin/llama-server").exists()
 
+    /**
+     * On-demand downloader for a user-supplied or hosted Android ARM64 llama-server binary
+     * so offline .gguf inference can run without bloating the base APK by 10-15 MB.
+     */
+    suspend fun downloadLlamaServerBinary(downloadUrl: String, expectedSha256: String? = null): Result<File> {
+        val binDir = File(modelsDir.parentFile, "bin").apply { mkdirs() }
+        val dest = File(binDir, "llama-server")
+        val res = downloader.download(
+            url = downloadUrl.trim(),
+            destination = dest,
+            expectedSha256 = expectedSha256.orEmpty()
+        ) { p ->
+            _state.value = _state.value.copy(downloadingModelId = "llama-server", downloadProgress = p)
+        }
+        res.onSuccess { file ->
+            file.setExecutable(true, false)
+        }
+        _state.value = _state.value.copy(
+            downloadingModelId = null,
+            downloadProgress = null,
+            lastError = res.exceptionOrNull()?.message
+        )
+        return res
+    }
+
     suspend fun downloadModel(entry: LocalModelEntry): Result<File> {
         modelsDir.mkdirs()
         _state.value = _state.value.copy(downloadingModelId = entry.id, downloadProgress = null, lastError = null)

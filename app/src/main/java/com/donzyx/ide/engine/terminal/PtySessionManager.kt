@@ -28,7 +28,7 @@ data class TerminalTab(
     val id: String,
     val title: String,
     val workingDir: String,
-    val displayPath: String = "~/projects",
+    val displayPath: String = "donzyxideprojects",
     val lines: List<TerminalLine>,
     val history: List<String> = emptyList(),
     val running: Boolean = false,
@@ -379,24 +379,19 @@ class PtySessionManager(
         }
     }
 
-    private fun hostToGuestDir(hostDir: File): String {
-        val ws = prootRuntime?.workspaceRoot ?: return "/workspace/projects"
-        val rel = runCatching {
-            hostDir.canonicalFile.relativeTo(ws.canonicalFile).path.replace('\\', '/')
-        }.getOrDefault("projects")
-        return when {
-            rel.isEmpty() || rel == "." -> "/workspace"
-            rel.startsWith("..") -> "/workspace/projects"
-            else -> "/workspace/$rel"
-        }
-    }
+    private fun hostToGuestDir(hostDir: File): String =
+        prootRuntime?.hostToGuestDir(hostDir) ?: "/workspace/projects"
 
     private fun guestToHostDir(guestPath: String): File? {
-        val ws = prootRuntime?.workspaceRoot ?: return null
+        val runtime = prootRuntime ?: return null
+        val ws = runtime.workspaceRoot
+        val proj = runtime.projectsDir
         return when {
+            guestPath == "/workspace/projects" || guestPath == "/workspace/projects/" -> proj
+            guestPath.startsWith("/workspace/projects/") -> File(proj, guestPath.removePrefix("/workspace/projects/"))
             guestPath == "/workspace" || guestPath == "/workspace/" -> ws
             guestPath.startsWith("/workspace/") -> File(ws, guestPath.removePrefix("/workspace/"))
-            guestPath == "/root" -> ws
+            guestPath == "/root" -> proj
             else -> null
         }
     }
@@ -407,9 +402,9 @@ class PtySessionManager(
             dir.canonicalFile.relativeTo(base.canonicalFile).path.replace('\\', '/')
         }.getOrDefault("")
         return when {
-            rel.isEmpty() || rel == "." -> "~/projects"
+            rel.isEmpty() || rel == "." -> "donzyxideprojects"
             rel.startsWith("..") -> dir.name.ifBlank { "/" }
-            else -> "~/projects/$rel"
+            else -> "donzyxideprojects/$rel"
         }
     }
 

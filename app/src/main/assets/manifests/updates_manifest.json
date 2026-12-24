@@ -1,12 +1,13 @@
 {
-  "latestVersion": "2.8.0-stable",
-  "latestVersionCode": 1127,
+  "latestVersion": "2.9.0-stable",
+  "latestVersionCode": 1128,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-24",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.8.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.9.0-release.apk",
   "changelog": [
-    "Added Pro Mode (STRICTLY LOCKED by default via ProModeLockManager & pluggable ProEntitlementVerifier) — dual-target agentic engine for both Android App and Web projects, keeping the built-in single-file pipeline 100% intact when locked or OFF",
-    "Built Pro Mode engine: ProjectTypeDetector (ANDROID_APP / WEB_FULLSTACK_PHP / WEB_NODE / WEB_STATIC), 5-slot ProSlotRouter with health/latency failover, ProContextEngine (AST-lite symbols, XML @+id, DOM/JS/PHP/SQL contracts, .donzyx/rules.md, token budget guard), CheckpointManager (1-tap rollback), VisualDiffBuilder, ProProjectScaffoldManager (3-phase batched Web & App generator), and 5-cycle anti-loop ProAgenticRunner",
-    "Added Pro Mode assets & Golden Templates (architect/coder/reviewer prompts, Android MVVM & BottomNav starters, Web SaaS Dashboard & PHP PDO Full-Stack starters, expanded Web + Android error_fixes.json), plus locked UI switch pills, Unlock Pro Mode bottom sheet, Diff Preview sheet, Checkpoints sheet, Rules editor, WebView error auto-fix hook, and 5-slot Pro settings"
+    "Signed R8-shrunk release build (isMinifyEnabled + isShrinkResources) with local release keystore, expanded ProGuard rules, and pruned legacy committed APKs in releases/ (keeping only v2.9.0-release.apk)",
+    "Real visible Phone Storage/donzyxideprojects workspace refactor (with optional SAF OpenDocumentTree fallback), ghost-project disk pruning + live file counts, and noexec fix (C++ compiles/executes from /tmp, Python checks PRoot venvs first)",
+    "Phone Control (Pro Mode-exclusive, zero-retention RAM-only): Shizuku 1-tap setup, MediaProjection ImageReader fallback, Accessibility ACTION_SET_TEXT fallback, dynamic Android 14-15 foregroundServiceType, FLAG_NOT_FOCUSABLE bubble with left/right snap + red X dismiss zone, vector arrow callouts, continuous voice listening + early intent steering, and theme-aware safety dialog",
+    "MultiProtocolAiClient (OpenAI + Gemini REST + Anthropic + vision) wired into AiAutoFixRunner, ProSlotRouter, and PhoneControlAgentLoop; real PRoot auto-recompile verification hook in 5-cycle ProAgenticRunner; on-demand llama-server binary download; local APK toolchain setup; reactive StateFlow Pro Mode badges; real scaffold toast wiring; and API 28-35 modernization (47/47 unit tests passed; Pro Mode remains strictly locked by default)"
   ]
 }

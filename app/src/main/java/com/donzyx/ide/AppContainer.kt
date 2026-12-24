@@ -11,6 +11,7 @@ import com.donzyx.ide.core.logging.DonzyxLogger
 import com.donzyx.ide.core.security.DeviceIdService
 import com.donzyx.ide.core.security.KeystoreManager
 import com.donzyx.ide.core.service.ResumableDownloader
+import com.donzyx.ide.core.storage.ProjectStorageManager
 import com.donzyx.ide.engine.ai.AiRouter
 import com.donzyx.ide.engine.ai.ChatTurnController
 import com.donzyx.ide.engine.ai.LocalLlamaEngine
@@ -23,6 +24,13 @@ import com.donzyx.ide.engine.ai.pro.ProContextEngine
 import com.donzyx.ide.engine.ai.pro.ProModeLockManager
 import com.donzyx.ide.engine.ai.pro.ProProjectScaffoldManager
 import com.donzyx.ide.engine.ai.pro.ProSlotRouter
+import com.donzyx.ide.engine.phonecontrol.OverlayThemePrefs
+import com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop
+import com.donzyx.ide.engine.phonecontrol.PhoneControlOverlayManager
+import com.donzyx.ide.engine.phonecontrol.RealTouchEngine
+import com.donzyx.ide.engine.phonecontrol.ScreenVisionCaptureManager
+import com.donzyx.ide.engine.phonecontrol.ShizukuSetupManager
+import com.donzyx.ide.engine.phonecontrol.VoiceTextControlManager
 import com.donzyx.ide.engine.builders.CloudBuildClient
 import com.donzyx.ide.core.data.manifests.DistroEntry
 import com.donzyx.ide.engine.proot.BootstrapUpdate
@@ -58,7 +66,8 @@ class AppContainer(val context: Context) {
     val manifestRepo = ManifestRepository(context, okHttpClient)
     val downloader = ResumableDownloader(okHttpClient)
     val authService = AuthService(context, keystore, okHttpClient)
-    val prootRuntime = PRootRuntime(context, downloader)
+    val projectStorageManager = ProjectStorageManager()
+    val prootRuntime = PRootRuntime(context, downloader, projectStorageManager)
     val webServer = LocalWebServerManager()
     val aiRouter = AiRouter(okHttpClient)
     val aiSlotManager = AiSlotManager(context, keystore)
@@ -70,14 +79,28 @@ class AppContainer(val context: Context) {
     val checkpointManager = CheckpointManager(context.filesDir)
     val proScaffoldManager = ProProjectScaffoldManager(context, proModeLockManager, proSlotRouter)
     val proAgenticRunner = ProAgenticRunner(context, proModeLockManager, proSlotRouter, proContextEngine, checkpointManager)
+    val overlayThemePrefs = OverlayThemePrefs(context)
+    val shizukuSetupManager = ShizukuSetupManager(context)
+    val realTouchEngine = RealTouchEngine(context, shizukuSetupManager)
+    val screenVisionCaptureManager = ScreenVisionCaptureManager(shizukuSetupManager, realTouchEngine)
+    val voiceTextControlManager = VoiceTextControlManager(context)
+    val phoneControlOverlayManager = PhoneControlOverlayManager(context, overlayThemePrefs)
+    val phoneControlAgentLoop = PhoneControlAgentLoop(
+        context, proModeLockManager, overlayThemePrefs, proSlotRouter, keystore, okHttpClient,
+        realTouchEngine, screenVisionCaptureManager, voiceTextControlManager, phoneControlOverlayManager
+    )
     val cloudBuild = CloudBuildClient(okHttpClient)
     val localLlama = LocalLlamaEngine(
         modelsDir = prootRuntime.localModelsDir,
         nativeLibDir = File(context.applicationInfo.nativeLibraryDir),
         downloader = downloader
     )
-    val terminalManager = PtySessionManager(prootRuntime.projectsDir, prootRuntime)
+    val terminalManager = PtySessionManager(projectStorageManager.rootProjectsDir, prootRuntime)
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
+    val storagePermissionGranted = MutableStateFlow(ProjectStorageManager.hasStoragePermission(context))
+    val safTreeUri = MutableStateFlow(keystore.getString("donzyx_saf_tree_uri").orEmpty())
+    val proUnlockedFlow = MutableStateFlow(proModeLockManager.isProUnlocked)
+    val proEnabledFlow = MutableStateFlow(proModeLockManager.isProModeEnabled)
     val pendingAiPrompt = MutableStateFlow<String?>(null)
     val lastActiveRoute = MutableStateFlow<String?>(null)
     val pickedChatImageUri = MutableStateFlow<Uri?>(null)
@@ -167,6 +190,36 @@ class AppContainer(val context: Context) {
         prootRuntime.ensureDirectories()
         DonzyxLogger.init(prootRuntime.logsDir)
         DonzyxLogger.info("SYS", "Donzyx IDE initialized (device=$deviceId, API=${android.os.Build.VERSION.SDK_INT}, prootReady=${prootRuntime.isProotBinaryReady()})")
+
+        proModeLockManager.addStateListener {
+            proUnlockedFlow.value = proModeLockManager.isProUnlocked
+            proEnabledFlow.value = proModeLockManager.isProModeEnabled
+        }
+
+        // Real auto-recompile / syntax verification hook inside PRoot for Pro Mode 5-cycle Auto-Fix
+        proAgenticRunner.setVerificationRunner { projectRoot, entryFile, errorOut ->
+            val distro = terminalManager.resolvedDistroId() ?: return@setVerificationRunner true
+            val guestDir = prootRuntime.hostToGuestDir(projectRoot)
+            val safeEntry = "'" + entryFile.replace("'", "'\\''") + "'"
+            val checkCmd = when {
+                entryFile.endsWith(".py", true) -> "python3 -m py_compile $safeEntry"
+                entryFile.endsWith(".php", true) -> "php -l $safeEntry"
+                entryFile.endsWith(".cpp", true) || entryFile.endsWith(".cc", true) -> "g++ -fsyntax-only -Iinclude $safeEntry"
+                entryFile.endsWith(".c", true) -> "gcc -fsyntax-only -Iinclude $safeEntry"
+                entryFile.endsWith(".js", true) -> "node --check $safeEntry"
+                entryFile.endsWith(".java", true) -> "javac -d /tmp/donzyx_javac_check $safeEntry"
+                else -> return@setVerificationRunner true
+            }
+            val (exit, output) = kotlinx.coroutines.runBlocking {
+                prootRuntime.execCapture(distro, checkCmd, guestDir, maxLines = 60)
+            }
+            if (exit != 0) {
+                errorOut.append(output.ifBlank { "Verification exited with code $exit" })
+                false
+            } else {
+                true
+            }
+        }
 
         appScope.launch {
             runCatching {

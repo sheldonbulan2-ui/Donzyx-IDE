@@ -105,7 +105,7 @@ fun CodeEditorScreen(
             ?: allProjects.firstOrNull { it.id == settings.activeProjectId }
             ?: allProjects.firstOrNull()
     }
-    val rootDir = remember(project) { project?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir }
+    val rootDir = remember(project) { project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir }
 
     val openTabs = remember { mutableStateListOf<String>() }
     var activeTab by remember { mutableStateOf("") }

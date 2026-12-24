@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import com.donzyx.ide.BuildConfig;
 import com.donzyx.ide.core.security.KeystoreManager;
+import com.donzyx.ide.engine.ai.pipeline.MultiProtocolAiClient;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -289,6 +290,7 @@ public class ProSlotRouter {
     }
 
     private SlotCallResult invokeSlot(ProSlot slot, String systemPrompt, String userPrompt) throws IOException, JSONException {
+        String provider = slot.provider;
         String endpoint = slot.baseUrl;
         String apiKey = slot.apiKey;
         String model = slot.model;
@@ -297,56 +299,27 @@ public class ProSlotRouter {
             endpoint = (relayOverride != null && !relayOverride.trim().isEmpty())
                     ? relayOverride.trim()
                     : BuildConfig.FREE_RELAY_URL;
+            provider = "openai_compatible";
             apiKey = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN, "");
             if (model == null || model.isEmpty()) {
                 model = "gemini-3.5-flash-lite";
             }
         }
-
-        String url = endpoint.contains("/chat/completions")
-                ? endpoint
-                : endpoint.replaceAll("/+$", "") + "/chat/completions";
-
-        JSONArray messages = new JSONArray();
-        messages.put(new JSONObject().put("role", "system").put("content", systemPrompt));
-        messages.put(new JSONObject().put("role", "user").put("content", userPrompt));
-
-        JSONObject body = new JSONObject()
-                .put("model", model)
-                .put("temperature", slot.temperature)
-                .put("max_tokens", slot.maxTokens)
-                .put("stream", false)
-                .put("messages", messages);
-
-        Request.Builder rb = new Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .post(RequestBody.create(body.toString(), JSON_MEDIA));
-        if (apiKey != null && !apiKey.trim().isEmpty()) {
-            rb.header("Authorization", "Bearer " + apiKey.trim());
-        }
-
         long start = System.currentTimeMillis();
-        try (Response resp = client.newCall(rb.build()).execute()) {
+        try {
+            String text = MultiProtocolAiClient.call(
+                    client, provider, endpoint, model, apiKey,
+                    systemPrompt, userPrompt, null, slot.temperature, slot.maxTokens
+            );
             long latency = System.currentTimeMillis() - start;
-            ResponseBody respBody = resp.body();
-            String raw = respBody != null ? respBody.string() : "";
-            if (!resp.isSuccessful()) {
-                String msg = "HTTP " + resp.code() + ": " + raw.substring(0, Math.min(raw.length(), 220));
-                if (resp.code() == 429 || resp.code() >= 500) {
-                    recordFailure(slot.role, msg);
-                }
-                throw new IOException(msg);
-            }
-            JSONObject obj = new JSONObject(raw);
-            JSONArray choices = obj.optJSONArray("choices");
-            if (choices == null || choices.length() == 0) {
-                throw new IOException("No choices returned by " + slot.label);
-            }
-            JSONObject message = choices.getJSONObject(0).optJSONObject("message");
-            String text = message != null ? message.optString("content", "") : "";
             recordSuccess(slot.role, latency);
             return new SlotCallResult(text, slot.label, slot.role, latency);
+        } catch (IOException | JSONException err) {
+            String msg = err.getMessage() != null ? err.getMessage() : "Slot error";
+            if (msg.contains("HTTP 429") || msg.contains("HTTP 5")) {
+                recordFailure(slot.role, msg);
+            }
+            throw err;
         }
     }
 

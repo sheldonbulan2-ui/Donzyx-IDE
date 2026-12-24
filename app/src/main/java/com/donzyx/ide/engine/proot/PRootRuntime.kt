@@ -8,6 +8,7 @@ import com.donzyx.ide.core.data.manifests.DistroEntry
 import com.donzyx.ide.core.logging.DonzyxLogger
 import com.donzyx.ide.core.service.DonzyxForegroundService
 import com.donzyx.ide.core.service.ResumableDownloader
+import com.donzyx.ide.core.storage.ProjectStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -51,10 +52,11 @@ data class BootstrapUpdate(
  */
 class PRootRuntime(
     private val context: Context,
-    private val downloader: ResumableDownloader
+    private val downloader: ResumableDownloader,
+    val projectStorageManager: ProjectStorageManager = ProjectStorageManager()
 ) {
     val workspaceRoot: File = File(context.filesDir, "donzyx_workspace")
-    val projectsDir: File = File(workspaceRoot, "projects")
+    val projectsDir: File get() = projectStorageManager.rootProjectsDir
     val rootfsBaseDir: File = File(context.filesDir, "rootfs")
     val donzyxConfigDir: File = File(workspaceRoot, ".donzyx")
     val mcpDir: File = File(donzyxConfigDir, "mcp")
@@ -75,9 +77,13 @@ class PRootRuntime(
 
     fun ensureDirectories() {
         listOf(
-            workspaceRoot, projectsDir, rootfsBaseDir, donzyxConfigDir,
+            workspaceRoot, rootfsBaseDir, donzyxConfigDir,
             mcpDir, skillsDir, pluginsDir, localModelsDir, buildOutputsDir, logsDir, prootTmpDir
         ).forEach { dir -> if (!dir.exists()) dir.mkdirs() }
+        // Only touch shared Phone Storage/donzyxideprojects after runtime storage permission is granted
+        if (ProjectStorageManager.hasStoragePermission(context)) {
+            projectStorageManager.ensureRootDirectoryExists(context)
+        }
     }
 
     fun rootFsDirFor(distroId: String): File = File(rootfsBaseDir, distroId)
@@ -189,15 +195,23 @@ class PRootRuntime(
             "-b", "/proc",
             "-b", "/sys",
             "-b", "${workspaceRoot.absolutePath}:/workspace",
-            "-w", workingDirInGuest,
-            "/usr/bin/env", "-i",
-            "HOME=/root",
-            "TMPDIR=/tmp",
-            "TERM=xterm-256color",
-            "LANG=C.UTF-8",
-            "PYTHONUNBUFFERED=1",
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "/bin/sh", "-c", command
+        )
+        if (ProjectStorageManager.hasStoragePermission(context) && projectsDir.exists()) {
+            args.add("-b")
+            args.add("${projectsDir.absolutePath}:/workspace/projects")
+        }
+        args.addAll(
+            listOf(
+                "-w", workingDirInGuest,
+                "/usr/bin/env", "-i",
+                "HOME=/root",
+                "TMPDIR=/tmp",
+                "TERM=xterm-256color",
+                "LANG=C.UTF-8",
+                "PYTHONUNBUFFERED=1",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "/bin/sh", "-c", command
+            )
         )
         return ProcessBuilder(args).apply {
             redirectErrorStream(true)
@@ -562,13 +576,19 @@ class PRootRuntime(
     }
 
     fun hostToGuestDir(hostDir: File): String {
-        val rel = runCatching {
+        val projRel = runCatching {
+            hostDir.canonicalFile.relativeTo(projectsDir.canonicalFile).path.replace('\\', '/')
+        }.getOrNull()
+        if (projRel != null && !projRel.startsWith("..")) {
+            return if (projRel.isEmpty() || projRel == ".") "/workspace/projects" else "/workspace/projects/$projRel"
+        }
+        val wsRel = runCatching {
             hostDir.canonicalFile.relativeTo(workspaceRoot.canonicalFile).path.replace('\\', '/')
         }.getOrDefault("projects")
         return when {
-            rel.isEmpty() || rel == "." -> "/workspace"
-            rel.startsWith("..") -> "/workspace/projects"
-            else -> "/workspace/$rel"
+            wsRel.isEmpty() || wsRel == "." -> "/workspace"
+            wsRel.startsWith("..") -> "/workspace/projects"
+            else -> "/workspace/$wsRel"
         }
     }
 

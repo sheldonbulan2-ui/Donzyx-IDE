@@ -631,7 +631,7 @@ fun DbAndGitScreen(
                 val activeProject = allProjects.firstOrNull { it.id == appSettings.activeProjectId } ?: allProjects.firstOrNull()
                 val verifiedDistro = container.terminalManager.resolvedDistroId()
                 var gitBusy by remember { mutableStateOf(false) }
-                var gitOutput by remember { mutableStateOf("Ready. Active folder: ${activeProject?.name ?: "~/projects"}") }
+                var gitOutput by remember { mutableStateOf("Ready. Active folder: ${activeProject?.let { container.projectStorageManager.getDisplayPath(it.name) } ?: "Phone Storage/donzyxideprojects"}") }
                 var showCommitDialog by remember { mutableStateOf(false) }
                 var commitMsg by remember { mutableStateOf("Update project files") }
 
@@ -642,7 +642,7 @@ fun DbAndGitScreen(
                     }
                     gitBusy = true
                     gitScope.launch {
-                        val hostDir = activeProject?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir
+                        val hostDir = activeProject?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir
                         val guestDir = container.prootRuntime.hostToGuestDir(hostDir)
                         val (exit, out) = container.prootRuntime.execCapture(verifiedDistro, command, guestDir, maxLines = 120)
                         gitBusy = false
@@ -652,7 +652,7 @@ fun DbAndGitScreen(
 
                 Text("Git Source Control", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 Text(
-                    "Project: ${activeProject?.name ?: "~/projects"} • ${verifiedDistro ?: "PRoot missing"}",
+                    "Project: ${activeProject?.let { container.projectStorageManager.getDisplayPath(it.name) } ?: "Phone Storage/donzyxideprojects"} • ${verifiedDistro ?: "PRoot missing"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = c.textMuted
                 )

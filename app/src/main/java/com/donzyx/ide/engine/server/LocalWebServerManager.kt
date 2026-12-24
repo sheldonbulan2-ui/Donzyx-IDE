@@ -172,16 +172,8 @@ class LocalWebServerManager {
         runtimeLogJob = null
     }
 
-    private fun hostToGuestDir(prootRuntime: PRootRuntime, hostDir: File): String {
-        val rel = runCatching {
-            hostDir.canonicalFile.relativeTo(prootRuntime.workspaceRoot.canonicalFile).path.replace('\\', '/')
-        }.getOrDefault("projects")
-        return when {
-            rel.isEmpty() || rel == "." -> "/workspace"
-            rel.startsWith("..") -> "/workspace/projects"
-            else -> "/workspace/$rel"
-        }
-    }
+    private fun hostToGuestDir(prootRuntime: PRootRuntime, hostDir: File): String =
+        prootRuntime.hostToGuestDir(hostDir)
 
     fun start(rootDir: File, port: Int): Result<Unit> {
         stop()

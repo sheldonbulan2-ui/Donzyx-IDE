@@ -11,9 +11,11 @@
 .cxx/
 *.keystore
 *.jks
+keystore.properties
 google-services.json
 
 .vercel
 node_modules/
 .env
 .env.*
+server/donzyx-free-relay/.wrangler/

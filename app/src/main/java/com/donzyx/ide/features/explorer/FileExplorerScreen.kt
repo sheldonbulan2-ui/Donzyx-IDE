@@ -89,7 +89,7 @@ fun FileExplorerScreen(
             ?: allProjects.firstOrNull()
     }
     val rootDir = remember(project) {
-        project?.let { File(it.rootPath) } ?: container.prootRuntime.projectsDir
+        project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir
     }
 
     var search by remember { mutableStateOf("") }
@@ -113,7 +113,7 @@ fun FileExplorerScreen(
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "File Explorer",
-            subtitle = project?.name ?: "~/projects",
+            subtitle = project?.let { container.projectStorageManager.getDisplayPath(it.name) } ?: "Phone Storage/donzyxideprojects",
             onBack = onBack,
             actions = {
                 IconButton(onClick = { scope.launch { container.settingsStore.setShowHiddenFiles(!settings.showHiddenFiles) } }) {

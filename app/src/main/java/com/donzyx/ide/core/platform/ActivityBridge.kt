@@ -13,6 +13,9 @@ interface ActivityBridge {
     fun capturePhotoForChat()
     fun requestMicPermission()
     fun launchSystemVoiceInput()
+    fun requestStoragePermission()
+    fun requestMediaProjection()
+    fun pickProjectTreeFolder()
 }
 
 object NoOpActivityBridge : ActivityBridge {
@@ -21,6 +24,9 @@ object NoOpActivityBridge : ActivityBridge {
     override fun capturePhotoForChat() {}
     override fun requestMicPermission() {}
     override fun launchSystemVoiceInput() {}
+    override fun requestStoragePermission() {}
+    override fun requestMediaProjection() {}
+    override fun pickProjectTreeFolder() {}
 }
 
 val LocalActivityBridge = staticCompositionLocalOf<ActivityBridge> { NoOpActivityBridge }

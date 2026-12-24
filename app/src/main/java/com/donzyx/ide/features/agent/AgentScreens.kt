@@ -227,8 +227,8 @@ fun AiChatScreen(
     }
 
     val pendingAiPrompt by container.pendingAiPrompt.collectAsState()
-    val proUnlocked = container.proModeLockManager.isProUnlocked
-    var proEnabled by remember { mutableStateOf(container.proModeLockManager.isProModeEnabled) }
+    val proUnlocked by container.proUnlockedFlow.collectAsState()
+    val proEnabled by container.proEnabledFlow.collectAsState()
     var showProLockedSheet by remember { mutableStateOf(false) }
     var showProCheckpoints by remember { mutableStateOf(false) }
     var proRunning by remember { mutableStateOf(false) }
@@ -720,11 +720,9 @@ fun AiChatScreen(
                     target = detectedTarget,
                     onToggle = { want ->
                         val ok = container.proModeLockManager.setProModeEnabled(want)
-                        proEnabled = ok
                         if (!ok && want) showProLockedSheet = true
                     },
                     onLockedTap = {
-                        proEnabled = false
                         showProLockedSheet = true
                     }
                 )

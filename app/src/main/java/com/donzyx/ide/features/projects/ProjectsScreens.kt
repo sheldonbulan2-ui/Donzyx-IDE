@@ -28,11 +28,15 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -46,8 +50,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,11 +61,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.donzyx.ide.LocalAppContainer
 import com.donzyx.ide.core.data.database.ProjectEntity
+import com.donzyx.ide.core.platform.LocalActivityBridge
 import com.donzyx.ide.core.security.PathSandbox
+import com.donzyx.ide.core.storage.ProjectStorageManager
+import com.donzyx.ide.engine.ai.pro.ProjectTypeDetector
 import com.donzyx.ide.core.ui.components.ButtonVariant
 import com.donzyx.ide.core.ui.components.DonzyxBadge
 import com.donzyx.ide.core.ui.components.DonzyxButton
@@ -90,13 +100,14 @@ import java.io.File
 @Composable
 fun ChooseProjectTypeScreen(
     onBack: () -> Unit,
-    onSelectStack: (String) -> Unit
+    onSelectStack: (String) -> Unit,
+    onToast: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     var selected by remember { mutableStateOf("WEB") }
-    val proUnlocked = container.proModeLockManager.isProUnlocked
-    var proEnabled by remember { mutableStateOf(container.proModeLockManager.isProModeEnabled) }
+    val proUnlocked by container.proUnlockedFlow.collectAsState()
+    val proEnabled by container.proEnabledFlow.collectAsState()
     var showProLockedSheet by remember { mutableStateOf(false) }
     var showProScaffoldSheet by remember { mutableStateOf(false) }
 
@@ -127,7 +138,6 @@ fun ChooseProjectTypeScreen(
                         if (!proUnlocked) showProLockedSheet = true
                         else {
                             val ok = container.proModeLockManager.setProModeEnabled(true)
-                            proEnabled = ok
                             if (ok) showProScaffoldSheet = true else showProLockedSheet = true
                         }
                     } else {
@@ -221,7 +231,7 @@ fun ChooseProjectTypeScreen(
         ProScaffoldSheet(
             onCreated = { onSelectStack(Routes.PROJECTS) },
             onBlocked = { showProLockedSheet = true },
-            onToast = { _, _ -> },
+            onToast = onToast,
             onDismiss = { showProScaffoldSheet = false }
         )
     }
@@ -261,11 +271,16 @@ fun ConfigureWebProjectScreen(
                 onToast(portError ?: "Enter a project name", true)
                 return@ScaffoldConfigFrame
             }
+            if (!ProjectStorageManager.hasStoragePermission(container.context)) {
+                onToast("Grant Storage Access first to save in Phone Storage/donzyxideprojects", true)
+                return@ScaffoldConfigFrame
+            }
+            container.projectStorageManager.ensureRootDirectoryExists(container.context)
             creating = true
             scope.launch {
                 val entity = withContext(Dispatchers.IO) {
                     ProjectScaffolder.createWebProject(
-                        container.prootRuntime.projectsDir,
+                        container.projectStorageManager.rootProjectsDir,
                         WebScaffoldConfig(name, template, port.toInt(), initGit, samples, sqlite, aiCtx)
                     )
                 }
@@ -338,11 +353,16 @@ fun ConfigureApkProjectScreen(
                 onToast(pkgError ?: "Enter a project name", true)
                 return@ScaffoldConfigFrame
             }
+            if (!ProjectStorageManager.hasStoragePermission(container.context)) {
+                onToast("Grant Storage Access first to save in Phone Storage/donzyxideprojects", true)
+                return@ScaffoldConfigFrame
+            }
+            container.projectStorageManager.ensureRootDirectoryExists(container.context)
             creating = true
             scope.launch {
                 val entity = withContext(Dispatchers.IO) {
                     ProjectScaffolder.createApkProject(
-                        container.prootRuntime.projectsDir,
+                        container.projectStorageManager.rootProjectsDir,
                         ApkScaffoldConfig(
                             name, packageId, targetSdk.toIntOrNull() ?: 35, minSdk.toIntOrNull() ?: 28,
                             language, buildMode, keystoreMode, genMain, incManifest, incXml, autoInstall
@@ -402,11 +422,16 @@ fun ConfigurePythonProjectScreen(
                 onToast("Enter a project name", true)
                 return@ScaffoldConfigFrame
             }
+            if (!ProjectStorageManager.hasStoragePermission(container.context)) {
+                onToast("Grant Storage Access first to save in Phone Storage/donzyxideprojects", true)
+                return@ScaffoldConfigFrame
+            }
+            container.projectStorageManager.ensureRootDirectoryExists(container.context)
             creating = true
             scope.launch {
                 val entity = withContext(Dispatchers.IO) {
                     ProjectScaffolder.createPythonProject(
-                        container.prootRuntime.projectsDir,
+                        container.projectStorageManager.rootProjectsDir,
                         PythonScaffoldConfig(name, template, "Python 3.11+ (PRoot)", createVenv, deps, genMain, addGitignore, enableAi)
                     )
                 }
@@ -460,11 +485,16 @@ fun ConfigureCppProjectScreen(
                 onToast("Enter a project name", true)
                 return@ScaffoldConfigFrame
             }
+            if (!ProjectStorageManager.hasStoragePermission(container.context)) {
+                onToast("Grant Storage Access first to save in Phone Storage/donzyxideprojects", true)
+                return@ScaffoldConfigFrame
+            }
+            container.projectStorageManager.ensureRootDirectoryExists(container.context)
             creating = true
             scope.launch {
                 val entity = withContext(Dispatchers.IO) {
                     ProjectScaffolder.createCppProject(
-                        container.prootRuntime.projectsDir,
+                        container.projectStorageManager.rootProjectsDir,
                         CppScaffoldConfig(name, buildSystem, standard, compiler, template, genStarter, warnings, debugSym, enableAi)
                     )
                 }
@@ -574,14 +604,80 @@ fun ProjectsHubScreen(
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
+    val context = LocalContext.current
+    val bridge = LocalActivityBridge.current
     val scope = rememberCoroutineScope()
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+    val storageGranted by container.storagePermissionGranted.collectAsState()
     val settings by container.settingsStore.settings.collectAsState(
         initial = com.donzyx.ide.core.data.datastore.AppSettings()
     )
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("ALL") }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var deleteCandidate by remember { mutableStateOf<ProjectEntity?>(null) }
+    var renameCandidate by remember { mutableStateOf<ProjectEntity?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var showStorageExplain by remember { mutableStateOf(false) }
+    var showFolderInfo by remember { mutableStateOf(false) }
+    var legacyCount by remember { mutableIntStateOf(0) }
+    var migrating by remember { mutableStateOf(false) }
+
+    // Sync real disk folders inside Phone Storage/donzyxideprojects into Room so manually copied folders appear automatically
+    LaunchedEffect(storageGranted, refreshTick) {
+        legacyCount = withContext(Dispatchers.IO) {
+            container.projectStorageManager.findLegacyInternalProjects(context).size
+        }
+        if (!storageGranted) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            container.projectStorageManager.ensureRootDirectoryExists(context)
+        }
+        container.projectStorageManager.listAllProjectsAsync(context) { diskDirs ->
+            scope.launch {
+                val diskPathSet = diskDirs.map { it.absolutePath }.toSet()
+                // Prune ghost entries deleted externally via File Manager & refresh fileCount for existing folders
+                for (existingProj in allProjects) {
+                    val f = File(existingProj.rootPath)
+                    if (!f.exists() || !f.isDirectory) {
+                        container.database.projectDao().delete(existingProj)
+                    } else if (existingProj.rootPath in diskPathSet) {
+                        val liveCount = withContext(Dispatchers.IO) { ProjectScaffolder.countFiles(f) }
+                        if (liveCount != existingProj.fileCount) {
+                            container.database.projectDao().upsert(existingProj.copy(fileCount = liveCount))
+                        }
+                    }
+                }
+                val knownPaths = allProjects.map { it.rootPath }.toSet()
+                for (dir in diskDirs) {
+                    if (dir.absolutePath !in knownPaths) {
+                        val target = ProjectTypeDetector.detect(dir)
+                        val stack = if (target == ProjectTypeDetector.ProjectTarget.ANDROID_APP) "APK" else "WEB"
+                        val entry = when {
+                            File(dir, "index.php").exists() -> "index.php"
+                            File(dir, "index.html").exists() -> "index.html"
+                            File(dir, "main.py").exists() -> "main.py"
+                            File(dir, "src/main.cpp").exists() -> "src/main.cpp"
+                            else -> ""
+                        }
+                        val count = withContext(Dispatchers.IO) { ProjectScaffolder.countFiles(dir) }
+                        container.database.projectDao().upsert(
+                            ProjectEntity(
+                                id = java.util.UUID.nameUUIDFromBytes(dir.absolutePath.toByteArray()).toString(),
+                                name = dir.name,
+                                stack = stack,
+                                template = "Imported • ${target.displayName()}",
+                                rootPath = dir.absolutePath,
+                                entryFile = entry,
+                                language = if (stack == "APK") "Java" else "Web",
+                                statusText = "On Phone Storage",
+                                fileCount = count
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val filtered = remember(allProjects, search, filter) {
         allProjects.filter { p ->
@@ -594,15 +690,70 @@ fun ProjectsHubScreen(
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "Projects Workspace",
+            subtitle = ProjectStorageManager.DISPLAY_ROOT_PATH,
             actions = {
+                IconButton(onClick = { refreshTick++ }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = c.textSecondary)
+                }
+                IconButton(onClick = { showFolderInfo = true }) {
+                    Icon(Icons.Rounded.Info, contentDescription = "Open Folder Info", tint = c.textSecondary)
+                }
                 IconButton(onClick = { onNavigate(Routes.PROJECT_TYPE) }) {
                     Icon(Icons.Rounded.Add, contentDescription = "New Project", tint = c.accent)
                 }
             }
         )
-        Column(modifier = Modifier.padding(horizontal = DonzyxSpacing.lg, vertical = DonzyxSpacing.sm)) {
+        Column(modifier = Modifier.padding(horizontal = DonzyxSpacing.lg, vertical = DonzyxSpacing.sm), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!storageGranted) {
+                DonzyxCard(modifier = Modifier.fillMaxWidth(), borderColor = c.warning.copy(alpha = 0.6f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Storage, contentDescription = null, tint = c.warning)
+                        Column(Modifier.weight(1f)) {
+                            Text("Storage Access Required", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                            Text("Allow access so projects save directly to Phone Storage/donzyxideprojects.", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                        }
+                        DonzyxButton(
+                            text = "Grant",
+                            onClick = { showStorageExplain = true }
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    DonzyxButton(
+                        text = "Pick Folder (SAF Alternative)",
+                        variant = ButtonVariant.Secondary,
+                        onClick = { bridge.pickProjectTreeFolder() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else if (legacyCount > 0) {
+                DonzyxCard(modifier = Modifier.fillMaxWidth(), borderColor = c.info.copy(alpha = 0.5f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Found $legacyCount legacy internal project(s)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                            Text("Copy safely into Phone Storage/donzyxideprojects without overwriting existing folders.", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                        }
+                        DonzyxButton(
+                            text = if (migrating) "Copying..." else "Migrate",
+                            loading = migrating,
+                            variant = ButtonVariant.Secondary,
+                            onClick = {
+                                migrating = true
+                                container.projectStorageManager.migrateLegacyProjectsAsync(context) { migrated, skipped, err ->
+                                    migrating = false
+                                    if (err != null) {
+                                        onToast("Migration error: $err", true)
+                                    } else {
+                                        legacyCount = 0
+                                        refreshTick++
+                                        onToast("Migrated $migrated project(s), skipped $skipped existing", false)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
             DonzyxTextField(value = search, onValueChange = { search = it }, label = "Search projects", placeholder = "Filter by name or stack...")
-            Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("ALL" to "All (${allProjects.size})", "WEB" to "Web", "APK" to "APK", "PYTHON" to "Python", "CPP" to "C++").forEach { (k, label) ->
                     FilterChip(
@@ -667,6 +818,11 @@ fun ProjectsHubScreen(
                                             onToast(if (res.isSuccess) "Exported ${outZip.name}" else "Export failed", res.isFailure)
                                         }
                                     })
+                                    DropdownMenuItem(text = { Text("Rename Folder") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) }, onClick = {
+                                        menuOpen = false
+                                        renameText = p.name
+                                        renameCandidate = p
+                                    })
                                     DropdownMenuItem(text = { Text("Delete", color = c.error) }, leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = c.error) }, onClick = {
                                         menuOpen = false
                                         deleteCandidate = p
@@ -677,6 +833,12 @@ fun ProjectsHubScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(p.name, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                         Text("${p.template} • ${p.fileCount} files", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        Text(
+                            container.projectStorageManager.getDisplayPath(p.name),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.info
+                        )
                         Spacer(Modifier.height(DonzyxSpacing.sm))
                         Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
                             DonzyxButton(
@@ -706,18 +868,87 @@ fun ProjectsHubScreen(
         AlertDialog(
             onDismissRequest = { deleteCandidate = null },
             title = { Text("Delete ${victim.name}?") },
-            text = { Text("This permanently removes the project files from your device workspace.") },
+            text = { Text("This permanently deletes ${container.projectStorageManager.getDisplayPath(victim.name)} from your phone storage.") },
             confirmButton = {
                 TextButton(onClick = {
                     deleteCandidate = null
-                    scope.launch {
-                        withContext(Dispatchers.IO) { File(victim.rootPath).deleteRecursively() }
-                        container.database.projectDao().delete(victim)
-                        onToast("Deleted ${victim.name}", false)
+                    container.projectStorageManager.deleteProjectAsync(File(victim.rootPath)) { ok, msg ->
+                        scope.launch {
+                            if (ok) {
+                                container.database.projectDao().delete(victim)
+                                refreshTick++
+                            }
+                            onToast(msg, !ok)
+                        }
                     }
                 }) { Text("Delete", color = c.error) }
             },
             dismissButton = { TextButton(onClick = { deleteCandidate = null }) { Text("Cancel") } }
+        )
+    }
+
+    renameCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameCandidate = null },
+            title = { Text("Rename ${target.name}") },
+            text = {
+                DonzyxTextField(value = renameText, onValueChange = { renameText = it }, label = "New Folder Name")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameCandidate = null
+                    scope.launch {
+                        val renamed = withContext(Dispatchers.IO) {
+                            runCatching { container.projectStorageManager.renameProject(File(target.rootPath), renameText) }
+                        }
+                        renamed.onSuccess { newDir ->
+                            container.database.projectDao().upsert(target.copy(name = newDir.name, rootPath = newDir.absolutePath))
+                            refreshTick++
+                            onToast("Renamed to ${newDir.name}", false)
+                        }.onFailure { err ->
+                            onToast(err.message ?: "Rename failed", true)
+                        }
+                    }
+                }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renameCandidate = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showStorageExplain) {
+        AlertDialog(
+            onDismissRequest = { showStorageExplain = false },
+            title = { Text("Grant Storage Access") },
+            text = {
+                Text("Donzyx IDE stores all your projects visibly in Phone Storage/donzyxideprojects so you can browse, back up, edit, and run them with your phone's File Manager, compilers, and local server. On Android 11+, toggle 'Allow access to manage all files' on the next screen.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showStorageExplain = false
+                    bridge.requestStoragePermission()
+                }) { Text("Continue to Settings") }
+            },
+            dismissButton = { TextButton(onClick = { showStorageExplain = false }) { Text("Not Now") } }
+        )
+    }
+
+    if (showFolderInfo) {
+        val rootPath = container.projectStorageManager.rootProjectsDir.absolutePath
+        AlertDialog(
+            onDismissRequest = { showFolderInfo = false },
+            title = { Text("Projects Folder Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Display Path:", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                    Text(ProjectStorageManager.DISPLAY_ROOT_PATH, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = c.accent)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Real Device Path:", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                    Text(rootPath, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Any folder copied manually into this directory shows up automatically when you tap Refresh.", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFolderInfo = false }) { Text("OK") } }
         )
     }
 }
