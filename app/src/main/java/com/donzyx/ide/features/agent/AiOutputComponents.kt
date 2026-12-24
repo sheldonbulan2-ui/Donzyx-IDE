@@ -1,0 +1,315 @@
+package com.donzyx.ide.features.agent
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.donzyx.ide.core.ui.components.DonzyxBadge
+import com.donzyx.ide.core.ui.components.DonzyxCard
+import com.donzyx.ide.core.ui.theme.DonzyxRadii
+import com.donzyx.ide.core.ui.theme.DonzyxSpacing
+import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
+
+/**
+ * Organized live task checklist card showing finished, in-progress (spinning circle),
+ * pending, and failed steps for AI generation and Quality Auto-Fix pipelines.
+ */
+@Composable
+fun TaskChecklistCard(
+    title: String,
+    steps: List<String>,
+    activeStepIndex: Int,
+    failed: Boolean = false,
+    completed: Boolean = false,
+    statusDetail: String = "",
+    modifier: Modifier = Modifier
+) {
+    val c = DonzyxThemeTokens.colors
+    DonzyxCard(
+        modifier = modifier.fillMaxWidth(),
+        borderColor = when {
+            failed -> c.error.copy(alpha = 0.5f)
+            completed -> c.success.copy(alpha = 0.45f)
+            else -> c.accent.copy(alpha = 0.4f)
+        },
+        contentPadding = PaddingValues(DonzyxSpacing.md)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                failed -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = c.error, modifier = Modifier.size(16.dp))
+                completed -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
+                else -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
+            }
+            Text(title, style = MaterialTheme.typography.titleSmall, color = c.textPrimary, modifier = Modifier.weight(1f))
+            if (statusDetail.isNotBlank()) {
+                DonzyxBadge(
+                    statusDetail,
+                    color = if (failed) c.error else if (completed) c.success else c.info
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            steps.forEachIndexed { idx, label ->
+                val isDone = completed || (!failed && idx < activeStepIndex) || (failed && idx < activeStepIndex)
+                val isActive = !completed && !failed && idx == activeStepIndex
+                val isFail = failed && idx == activeStepIndex
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when {
+                        isFail -> Icon(Icons.Rounded.ErrorOutline, contentDescription = "Failed", tint = c.error, modifier = Modifier.size(15.dp))
+                        isDone -> Icon(Icons.Rounded.CheckCircle, contentDescription = "Done", tint = c.success, modifier = Modifier.size(15.dp))
+                        isActive -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
+                        else -> Icon(Icons.Rounded.RadioButtonUnchecked, contentDescription = "Pending", tint = c.textMuted, modifier = Modifier.size(15.dp))
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            isFail -> c.error
+                            isActive -> c.textPrimary
+                            isDone -> c.textSecondary
+                            else -> c.textMuted
+                        },
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
+}
+
+private sealed interface OutputBlock {
+    data class Summary(val text: String) : OutputBlock
+    data class CodeCard(val label: String, val code: String, val isFileEdit: Boolean) : OutputBlock
+    data class TextBlock(val text: String) : OutputBlock
+}
+
+private fun parseOutputBlocks(raw: String): List<OutputBlock> {
+    val blocks = mutableListOf<OutputBlock>()
+    val tokenRegex = Regex(
+        """<file_edit\s+path="([^"]+)">([\s\S]*?)</file_edit>|<summary>([\s\S]*?)</summary>|```([a-zA-Z0-9_+.-]*)\r?\n([\s\S]*?)```""",
+        RegexOption.IGNORE_CASE
+    )
+    var cursor = 0
+    for (match in tokenRegex.findAll(raw)) {
+        if (match.range.first > cursor) {
+            val plain = raw.substring(cursor, match.range.first).trim()
+            if (plain.isNotEmpty()) blocks.add(OutputBlock.TextBlock(plain))
+        }
+        when {
+            match.groups[1] != null -> {
+                val path = match.groupValues[1].trim()
+                val code = match.groupValues[2]
+                    .replace(Regex("""^\s*```[a-zA-Z0-9_+.-]*\s*\r?\n"""), "")
+                    .replace(Regex("""\r?\n\s*```\s*$"""), "")
+                    .trim()
+                blocks.add(OutputBlock.CodeCard(path, code, isFileEdit = true))
+            }
+            match.groups[3] != null -> {
+                blocks.add(OutputBlock.Summary(match.groupValues[3].trim()))
+            }
+            else -> {
+                val lang = match.groupValues[4].ifBlank { "code" }
+                val code = match.groupValues[5].trim()
+                blocks.add(OutputBlock.CodeCard(lang, code, isFileEdit = false))
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < raw.length) {
+        val tail = raw.substring(cursor).trim()
+        if (tail.isNotEmpty()) blocks.add(OutputBlock.TextBlock(tail))
+    }
+    return if (blocks.isEmpty() && raw.isNotBlank()) listOf(OutputBlock.TextBlock(raw.trim())) else blocks
+}
+
+/**
+ * Clean, organized AI response renderer: formats <summary>, <file_edit>, fenced code blocks,
+ * headings, bullet lists, and inline bold text instead of dumping messy raw markdown.
+ */
+@Composable
+fun FormattedAiMessage(
+    rawContent: String,
+    onToast: (String, Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = DonzyxThemeTokens.colors
+    val context = LocalContext.current
+    val blocks = remember(rawContent) { parseOutputBlocks(rawContent) }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is OutputBlock.Summary -> {
+                    Surface(
+                        shape = RoundedCornerShape(DonzyxRadii.sm),
+                        color = c.success.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, c.success.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Summary", style = MaterialTheme.typography.labelSmall, color = c.success, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(2.dp))
+                            Text(block.text, style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                        }
+                    }
+                }
+                is OutputBlock.CodeCard -> {
+                    val lineCount = remember(block.code) { block.code.lines().size }
+                    Surface(
+                        shape = RoundedCornerShape(DonzyxRadii.sm),
+                        color = Color(0xFF0A0E17),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF111827))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (block.isFileEdit) {
+                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = "${block.label} • $lineCount line${if (lineCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF93C5FD),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText(block.label, block.code))
+                                        onToast("Copied ${block.label}", false)
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = Color(0xFFCBD5E1), modifier = Modifier.size(14.dp))
+                                }
+                            }
+                            Text(
+                                text = block.code,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = Color(0xFFE5E7EB),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
+                    }
+                }
+                is OutputBlock.TextBlock -> {
+                    val lines = remember(block.text) { block.text.lines() }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        lines.forEach { line ->
+                            val trimmed = line.trim()
+                            when {
+                                trimmed.isEmpty() -> Spacer(Modifier.height(4.dp))
+                                trimmed.startsWith("### ") -> Text(
+                                    trimmed.removePrefix("### "),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = c.info
+                                )
+                                trimmed.startsWith("## ") -> Text(
+                                    trimmed.removePrefix("## "),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = c.accent
+                                )
+                                trimmed.startsWith("# ") -> Text(
+                                    trimmed.removePrefix("# "),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = c.textPrimary
+                                )
+                                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text("•", color = c.accent, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        renderInlineBold(trimmed.substring(2), c.textPrimary),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                trimmed.startsWith("---") -> Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .height(1.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(c.borderSubtle)
+                                )
+                                else -> Text(
+                                    renderInlineBold(trimmed, c.textPrimary),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun renderInlineBold(text: String, baseColor: Color) = buildAnnotatedString {
+    val parts = text.split("**")
+    parts.forEachIndexed { idx, part ->
+        if (idx % 2 == 1) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor)) { append(part) }
+        } else {
+            withStyle(SpanStyle(color = baseColor)) { append(part) }
+        }
+    }
+}

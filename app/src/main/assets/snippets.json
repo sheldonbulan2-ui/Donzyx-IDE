@@ -1,0 +1,32 @@
+[
+  {
+    "id": "android_viewbinding_activity",
+    "keywords": ["activity", "viewbinding", "findviewbyid", "layout"],
+    "code": "// AndroidX AppCompatActivity with ViewBinding (no findViewById)\npublic class MainActivity extends AppCompatActivity {\n    private ActivityMainBinding binding;\n    @Override\n    protected void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n        binding = ActivityMainBinding.inflate(getLayoutInflater());\n        setContentView(binding.getRoot());\n        binding.actionButton.setOnClickListener(v -> {\n            binding.statusText.setText(\"Ready\");\n        });\n    }\n    @Override\n    protected void onDestroy() {\n        super.onDestroy();\n        binding = null;\n    }\n}"
+  },
+  {
+    "id": "android_runtime_permission",
+    "keywords": ["permission", "camera", "storage", "android 8", "crash"],
+    "code": "// API 26-35 safe runtime permission launcher (register at Activity/Fragment scope)\nprivate final ActivityResultLauncher<String> permLauncher =\n    registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {\n        if (granted) {\n            onPermissionReady();\n        } else {\n            Toast.makeText(this, \"Permission denied\", Toast.LENGTH_SHORT).show();\n        }\n    });\nprivate void ensurePermission(String permission) {\n    if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {\n        onPermissionReady();\n    } else {\n        permLauncher.launch(permission);\n    }\n}"
+  },
+  {
+    "id": "android_okhttp_async",
+    "keywords": ["api", "http", "okhttp", "network", "fetch"],
+    "code": "// OkHttp asynchronous call (never block main thread)\nprivate final OkHttpClient client = new OkHttpClient.Builder()\n    .connectTimeout(20, TimeUnit.SECONDS)\n    .readTimeout(30, TimeUnit.SECONDS)\n    .build();\nprivate void fetchJson(String url) {\n    Request req = new Request.Builder().url(url).get().build();\n    client.newCall(req).enqueue(new Callback() {\n        @Override public void onFailure(@NonNull Call call, @NonNull IOException e) {\n            runOnUiThread(() -> Toast.makeText(getApplicationContext(), \"Error: \" + e.getMessage(), Toast.LENGTH_SHORT).show());\n        }\n        @Override public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {\n            try (ResponseBody body = response.body()) {\n                String text = body != null ? body.string() : \"\";\n                runOnUiThread(() -> renderResponse(response.code(), text));\n            }\n        }\n    });\n}"
+  },
+  {
+    "id": "android_recyclerview_basic",
+    "keywords": ["recyclerview", "adapter", "list", "viewholder"],
+    "code": "// Basic RecyclerView.Adapter using ViewHolder\npublic class ItemAdapter extends RecyclerView.Adapter<ItemAdapter.Holder> {\n    private final List<String> items;\n    public ItemAdapter(List<String> items) { this.items = items; }\n    static class Holder extends RecyclerView.ViewHolder {\n        final TextView title;\n        Holder(View v) { super(v); title = v.findViewById(android.R.id.text1); }\n    }\n    @NonNull @Override public Holder onCreateViewHolder(@NonNull ViewGroup parent, int type) {\n        View v = LayoutInflater.from(parent.getContext()).inflate(android.R.layout.simple_list_item_1, parent, false);\n        return new Holder(v);\n    }\n    @Override public void onBindViewHolder(@NonNull Holder h, int pos) { h.title.setText(items.get(pos)); }\n    @Override public int getItemCount() { return items.size(); }\n}"
+  },
+  {
+    "id": "web_responsive_card",
+    "keywords": ["html", "tailwind", "card", "responsive", "navbar"],
+    "code": "<!-- Responsive dark-friendly card + navbar with Tailwind CSS -->\n<nav class=\"flex items-center justify-between px-4 py-3 bg-slate-900 border-b border-slate-800\">\n  <span class=\"font-semibold text-white\">App</span>\n  <a href=\"#main\" class=\"text-sm text-sky-400 hover:text-sky-300\">Action</a>\n</nav>\n<section id=\"main\" class=\"max-w-md mx-auto p-4\">\n  <div class=\"rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow\">\n    <h2 class=\"text-lg font-semibold text-white\">Card Title</h2>\n    <p class=\"mt-1 text-sm text-slate-400\">Mobile-first responsive layout.</p>\n  </div>\n</section>"
+  },
+  {
+    "id": "php_pdo_mysql",
+    "keywords": ["php", "mysql", "pdo", "database", "login", "crud"],
+    "code": "<?php\n// Prepared statement PDO query (prevents SQL injection)\nheader('Content-Type: application/json; charset=utf-8');\n$stmt = $pdo->prepare('SELECT id, name, email FROM users WHERE email = :email LIMIT 1');\n$stmt->execute([':email' => trim($_POST['email'] ?? '')]);\n$row = $stmt->fetch(PDO::FETCH_ASSOC);\necho json_encode($row ? ['ok' => true, 'user' => $row] : ['ok' => false, 'error' => 'Not found']);"
+  }
+]

@@ -247,6 +247,7 @@ object ProjectScaffolder {
 
         File(root, "README.md").writeText("# ${cfg.name}\n\nTemplate: ${cfg.template}\nLocal Port: ${cfg.port}\n")
         if (cfg.enableAiContext) File(root, ".donzyx_ai.md").writeText("Stack: Full Web (${cfg.template})\nEntry: $entryFile\n")
+        writeQualityPipelineMarker(root, "WEB", entryFile)
 
         return ProjectEntity(
             id = UUID.randomUUID().toString(),
@@ -387,6 +388,7 @@ object ProjectScaffolder {
             """.trimIndent()
         )
         File(root, "README.md").writeText("# ${cfg.name}\n\nPackage: ${cfg.packageId}\nLanguage: ${cfg.language}\nMode: ${cfg.buildMode}\nCloud CI: .github/workflows/android-build.yml\n")
+        writeQualityPipelineMarker(root, "APK", "app/src/main/java/$pkgPath/MainActivity.$ext")
 
         return ProjectEntity(
             id = UUID.randomUUID().toString(),
@@ -456,6 +458,7 @@ object ProjectScaffolder {
         )
         if (cfg.addGitignore) File(root, ".gitignore").writeText(".venv/\n__pycache__/\n*.pyc\n")
         File(root, "README.md").writeText("# ${cfg.name}\n\nTemplate: ${cfg.template}\nInterpreter: ${cfg.interpreter}\n")
+        writeQualityPipelineMarker(root, "PYTHON", "main.py")
 
         return ProjectEntity(
             id = UUID.randomUUID().toString(),
@@ -524,6 +527,7 @@ object ProjectScaffolder {
             )
         }
         File(root, "README.md").writeText("# ${cfg.name}\n\nStandard: C++$stdNum\nBuild: ${cfg.buildSystem}\nCompiler: ${cfg.compiler}\n")
+        writeQualityPipelineMarker(root, "CPP", "src/main.cpp")
 
         return ProjectEntity(
             id = UUID.randomUUID().toString(),
@@ -548,6 +552,27 @@ object ProjectScaffolder {
             counter++
         }
         return candidate
+    }
+
+    private fun writeQualityPipelineMarker(root: File, stack: String, entryFile: String) {
+        // Silently attaches built-in AI Slot Manager & Quality Output Pipeline metadata to every new project
+        runCatching {
+            File(root, ".donzyx_pipeline.json").writeText(
+                """
+                {
+                  "enabled": true,
+                  "stack": "$stack",
+                  "entryFile": "$entryFile",
+                  "systemPrompt": "assets/system_prompt.txt",
+                  "strictOutputTags": true,
+                  "autoFallback": true,
+                  "codeGenTemperature": 0.1,
+                  "autoFixTemperature": 0.0,
+                  "maxAutoFixAttempts": 3
+                }
+                """.trimIndent()
+            )
+        }
     }
 
     fun countFiles(root: File): Int = root.walkTopDown().count { it.isFile }

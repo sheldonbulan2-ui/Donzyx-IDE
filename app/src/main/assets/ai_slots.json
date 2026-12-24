@@ -1,0 +1,28 @@
+{
+  "active_slot_id": "slot_1",
+  "auto_fallback": true,
+  "slots": [
+    {
+      "id": "slot_1",
+      "name": "Slot 1 (Primary Coding)",
+      "role": "code_gen",
+      "provider": "openai_compatible",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      "model": "gemini-3.5-flash-lite",
+      "temperature": 0.1,
+      "max_tokens": 4096,
+      "enabled": true
+    },
+    {
+      "id": "slot_2",
+      "name": "Slot 2 (Fallback / Auto-Fix)",
+      "role": "auto_fix",
+      "provider": "openai_compatible",
+      "base_url": "https://api.groq.com/openai/v1/chat/completions",
+      "model": "llama-3.3-70b-versatile",
+      "temperature": 0.0,
+      "max_tokens": 4096,
+      "enabled": false
+    }
+  ]
+}

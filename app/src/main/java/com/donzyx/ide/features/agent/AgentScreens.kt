@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
@@ -67,9 +69,11 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -125,6 +129,7 @@ import com.donzyx.ide.core.ui.components.DonzyxButton
 import com.donzyx.ide.core.ui.components.DonzyxCard
 import com.donzyx.ide.core.ui.components.DonzyxErrorBanner
 import com.donzyx.ide.core.ui.components.DonzyxLogoMark
+import com.donzyx.ide.core.ui.components.DonzyxSwitch
 import com.donzyx.ide.core.ui.components.DonzyxTextField
 import com.donzyx.ide.core.ui.components.DonzyxTopBar
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
@@ -135,6 +140,8 @@ import com.donzyx.ide.engine.ai.DiffEngine
 import com.donzyx.ide.engine.ai.DiffLineKind
 import com.donzyx.ide.engine.ai.ImageAttachment
 import com.donzyx.ide.engine.ai.ResolvedTurnConfig
+import com.donzyx.ide.engine.ai.pipeline.AiSlotManager
+import com.donzyx.ide.engine.ai.pipeline.StrictOutputParser
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.Dispatchers
@@ -319,39 +326,81 @@ fun AiChatScreen(
                 val freeMatch = freeModels.firstOrNull { it.id == settings.activeModelId }
                 val customMatch = customProviders.firstOrNull { it.modelId == settings.activeModelId || it.id == settings.activeModelId }
 
+                val activeSlot = container.aiSlotManager.activeSlot
+                val slotProtocol = when (activeSlot.provider.lowercase()) {
+                    "gemini", "gemini_rest" -> "GEMINI_REST"
+                    "anthropic" -> "ANTHROPIC"
+                    else -> "OPENAI_COMPAT"
+                }
+
                 val endpoint: String
+                val modelId: String
                 val protocol: String
                 val apiKey: String?
+                val temperature: Double
                 when {
                     llamaState.serverRunning && settings.activeModelId.startsWith("qwen2.5-coder") -> {
                         endpoint = llamaState.endpointUrl
+                        modelId = settings.activeModelId
                         protocol = "OPENAI_COMPAT"
                         apiKey = null
+                        temperature = activeSlot.temperature
                     }
                     customMatch != null -> {
                         endpoint = customMatch.baseUrl
+                        modelId = customMatch.modelId
                         protocol = customMatch.protocol
                         apiKey = container.keystore.getApiKey(customMatch.id)
+                        temperature = activeSlot.temperature
+                    }
+                    activeSlot.isConfigured && activeSlot.apiKey.isNotBlank() -> {
+                        endpoint = activeSlot.baseUrl
+                        modelId = activeSlot.model.ifBlank { settings.activeModelId }
+                        protocol = slotProtocol
+                        apiKey = activeSlot.apiKey
+                        temperature = activeSlot.temperature
                     }
                     relayUrl.isNotBlank() -> {
                         endpoint = relayUrl
+                        modelId = settings.activeModelId
                         protocol = "OPENAI_COMPAT"
                         apiKey = container.keystore.getString(KeystoreManager.KEY_SESSION_TOKEN)?.trim()?.takeIf { it.isNotBlank() }
+                        temperature = activeSlot.temperature
                     }
                     else -> {
                         endpoint = freeMatch?.endpoint ?: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                        modelId = settings.activeModelId
                         protocol = "OPENAI_COMPAT"
                         apiKey = container.keystore.getApiKey(settings.activeModelId)
                             ?: container.keystore.getApiKey(freeMatch?.provider?.lowercase().orEmpty())
+                        temperature = activeSlot.temperature
                     }
                 }
-                val systemPrompt = AiAgentOrchestrator.buildChatContextPrompt(
+                val injected = container.projectContextInjector.buildPayload(
+                    projectRoot,
+                    activeProject?.entryFile,
+                    effectiveText,
+                    false
+                )
+                val contextSection = injected.userPrompt.substringBefore("### TASK").trim()
+                val legacyContext = AiAgentOrchestrator.buildChatContextPrompt(
                     projectName = activeProject?.name,
                     stack = activeProject?.stack,
                     projectRoot = projectRoot,
                     entryFile = if (chatMode == "Request Review" || chatMode == "Default") activeProject?.entryFile else null
                 )
-                ResolvedTurnConfig(endpoint, settings.activeModelId, apiKey, protocol, systemPrompt)
+                val systemPrompt = buildString {
+                    if (injected.systemPrompt.isNotBlank()) {
+                        append(injected.systemPrompt.trim())
+                        append("\n\n")
+                    }
+                    if (contextSection.isNotBlank()) {
+                        append(contextSection)
+                        append("\n\n")
+                    }
+                    append(legacyContext)
+                }
+                ResolvedTurnConfig(endpoint, modelId, apiKey, protocol, systemPrompt, temperature)
             },
             historyProvider = { realThreadId ->
                 val stored = container.database.chatDao().getMessagesOnce(realThreadId)
@@ -365,7 +414,8 @@ fun AiChatScreen(
                         modelId = config.modelId,
                         apiKey = config.apiKey,
                         protocol = config.protocol,
-                        systemPrompt = config.systemPrompt
+                        systemPrompt = config.systemPrompt,
+                        temperature = config.temperature
                     ),
                     history = history,
                     images = images,
@@ -455,6 +505,51 @@ fun AiChatScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                    // Also handle strict <file_edit path="...">...</file_edit> Quality Output Pipeline blocks
+                    if (calls.isEmpty() && rawReply.contains("<file_edit", ignoreCase = true)) {
+                        val parsed = StrictOutputParser.parseAndValidate(rawReply)
+                        if (parsed.valid) {
+                            runCatching {
+                                val targetFile = PathSandbox.resolveSafe(projectRoot, parsed.path)
+                                val original = if (targetFile.exists()) targetFile.readText(Charsets.UTF_8) else ""
+                                if (chatMode == "Turbo") {
+                                    val writeRes = AiAgentOrchestrator.applyFileWrite(projectRoot, parsed.path, parsed.code)
+                                    writeRes.onSuccess { count ->
+                                        container.database.diffSnapshotDao().upsert(
+                                            DiffSnapshotEntity(
+                                                id = UUID.randomUUID().toString(),
+                                                projectId = activeProject.id,
+                                                filePath = parsed.path,
+                                                originalContent = original,
+                                                proposedContent = parsed.code,
+                                                status = "APPLIED",
+                                                summary = parsed.summary
+                                            )
+                                        )
+                                        container.database.projectDao().upsert(activeProject.copy(fileCount = count, lastOpenedMs = System.currentTimeMillis()))
+                                        toolNotes.add("[Quality Gate applied] ${parsed.path} — ${parsed.summary}")
+                                    }.onFailure { err ->
+                                        toolNotes.add("[write ERROR] ${err.message}")
+                                    }
+                                } else {
+                                    container.database.diffSnapshotDao().upsert(
+                                        DiffSnapshotEntity(
+                                            id = UUID.randomUUID().toString(),
+                                            projectId = activeProject.id,
+                                            filePath = parsed.path,
+                                            originalContent = original,
+                                            proposedContent = parsed.code,
+                                            status = "PENDING",
+                                            summary = parsed.summary
+                                        )
+                                    )
+                                    pendingDiffCount++
+                                }
+                            }
+                        } else {
+                            toolNotes.add("[Quality Gate blocked overwrite] ${parsed.failureReason}")
                         }
                     }
                 }
@@ -702,31 +797,104 @@ fun AiChatScreen(
 
             items(displayMessages, key = { it.id }) { msg ->
                 val isUser = msg.role == "user"
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     DonzyxCard(
                         backgroundColor = if (isUser) c.surfaceElevated else c.surface,
                         borderColor = if (isUser) c.accent.copy(alpha = 0.45f) else c.border,
-                        modifier = Modifier.fillMaxWidth(0.92f)
+                        modifier = Modifier.fillMaxWidth(0.94f)
                     ) {
                         if (!isUser) {
-                            Text("Donzyx AI • ${settings.activeModelName}", style = MaterialTheme.typography.labelSmall, color = c.accent)
-                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
+                                Text("Donzyx AI • ${settings.activeModelName}", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            FormattedAiMessage(rawContent = msg.content, onToast = onToast)
+                        } else {
+                            Text(msg.content, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
                         }
-                        Text(msg.content, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    }
+                    if (isUser) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.borderSubtle),
+                                modifier = Modifier.clickable {
+                                    prompt = msg.content
+                                    onToast("Loaded prompt for editing", false)
+                                }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit prompt", tint = c.textSecondary, modifier = Modifier.size(11.dp))
+                                    Text("Edit", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.borderSubtle),
+                                modifier = Modifier.clickable(enabled = !sending) {
+                                    sendMessage(msg.content)
+                                }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Retry prompt", tint = if (sending) c.textMuted else c.accent, modifier = Modifier.size(11.dp))
+                                    Text("Retry", style = MaterialTheme.typography.labelSmall, color = if (sending) c.textMuted else c.accent)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if (sending) {
                 item {
-                    DonzyxCard(modifier = Modifier.fillMaxWidth(0.92f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
-                            Text(turnState.phaseLabel.ifBlank { "Streaming tokens..." }, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
-                        }
+                    val phase = turnState.phaseLabel.lowercase()
+                    val activeStep = when {
+                        streamingText.isNotBlank() || phase.contains("stream") -> 2
+                        phase.contains("endpoint") || phase.contains("session") || phase.contains("bind") -> 1
+                        phase.contains("quality") || phase.contains("apply") -> 3
+                        else -> 0
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(0.94f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TaskChecklistCard(
+                            title = "Running AI Quality Pipeline",
+                            steps = listOf(
+                                "Inject project context & RAG snippets",
+                                "Sync AI Slot & provider endpoint",
+                                "Stream AI response",
+                                "Validate Quality Gate & apply edits"
+                            ),
+                            activeStepIndex = activeStep,
+                            statusDetail = turnState.phaseLabel.ifBlank { "Working..." }
+                        )
                         if (streamingText.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(streamingText, style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                            DonzyxCard(modifier = Modifier.fillMaxWidth()) {
+                                FormattedAiMessage(rawContent = streamingText, onToast = onToast)
+                            }
                         }
                     }
                 }
@@ -1666,6 +1834,8 @@ fun ApiKeysScreen(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(DonzyxSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)
         ) {
+            AiSlotsSection(onToast = onToast)
+
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Donzyx Free Relay Proxy URL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 Spacer(Modifier.height(4.dp))
@@ -1779,5 +1949,128 @@ fun ApiKeysScreen(
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun AiSlotsSection(onToast: (String, Boolean) -> Unit) {
+    val c = DonzyxThemeTokens.colors
+    val container = LocalAppContainer.current
+    val mgr = container.aiSlotManager
+    var slots by remember { mutableStateOf(mgr.allSlots) }
+    var activeSlotId by remember { mutableStateOf(mgr.activeSlotId) }
+    var autoFallback by remember { mutableStateOf(mgr.isAutoFallbackEnabled) }
+
+    DonzyxCard(modifier = Modifier.fillMaxWidth(), highlighted = true) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text("AI Slots (Quality Output Pipeline)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                Text("Hidden system prompt + RAG snippets + Quality Gate auto-enabled", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Auto-Fallback to Slot 2", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                Text("Switches to Fallback / Auto-Fix slot if Quality Gate fails", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+            }
+            DonzyxSwitch(
+                checked = autoFallback,
+                onCheckedChange = {
+                    autoFallback = it
+                    mgr.isAutoFallbackEnabled = it
+                    onToast(if (it) "Auto-Fallback enabled" else "Auto-Fallback disabled", false)
+                }
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            slots.forEach { slot ->
+                var slotBaseUrl by remember(slot.id, slot.baseUrl) { mutableStateOf(slot.baseUrl) }
+                var slotModel by remember(slot.id, slot.model) { mutableStateOf(slot.model) }
+                var slotKey by remember(slot.id, slot.apiKey) { mutableStateOf(slot.apiKey) }
+                var slotEnabled by remember(slot.id, slot.enabled) { mutableStateOf(slot.enabled) }
+                var slotProvider by remember(slot.id, slot.provider) { mutableStateOf(slot.provider) }
+                val isSelected = activeSlotId == slot.id
+                val lockedTemp = AiSlotManager.AiSlot.enforceTemperature(slot.role, slot.temperature)
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) c.accentSoft.copy(alpha = 0.25f) else c.background,
+                    border = BorderStroke(1.dp, if (isSelected) c.accent else c.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    activeSlotId = slot.id
+                                    mgr.setActiveSlot(slot.id)
+                                    onToast("Active slot: ${slot.name}", false)
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = c.accent)
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(slot.name, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    DonzyxBadge(slot.role, color = if (slot.role == "auto_fix") c.warning else c.info)
+                                    DonzyxBadge("temp $lockedTemp", color = c.success)
+                                }
+                            }
+                            DonzyxSwitch(
+                                checked = slotEnabled,
+                                onCheckedChange = {
+                                    slotEnabled = it
+                                    mgr.saveSlot(
+                                        AiSlotManager.AiSlot(
+                                            slot.id, slot.name, slot.role, slotProvider,
+                                            slotBaseUrl, slotModel, slotKey, lockedTemp, slot.maxTokens, it
+                                        )
+                                    )
+                                    slots = mgr.allSlots
+                                }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("openai_compatible" to "OpenAI", "gemini_rest" to "Gemini", "anthropic" to "Anthropic").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = slotProvider.equals(id, ignoreCase = true),
+                                    onClick = { slotProvider = id },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        DonzyxTextField(value = slotBaseUrl, onValueChange = { slotBaseUrl = it }, label = "Base URL")
+                        DonzyxTextField(value = slotModel, onValueChange = { slotModel = it }, label = "Model ID")
+                        DonzyxTextField(
+                            value = slotKey,
+                            onValueChange = { slotKey = it },
+                            label = "API Key (leave blank to use Free Relay)",
+                            visualTransformation = PasswordVisualTransformation()
+                        )
+                        DonzyxButton(
+                            text = "Save ${slot.name.substringBefore(" (")}",
+                            variant = ButtonVariant.Secondary,
+                            onClick = {
+                                mgr.saveSlot(
+                                    AiSlotManager.AiSlot(
+                                        slot.id, slot.name, slot.role, slotProvider,
+                                        slotBaseUrl, slotModel, slotKey, lockedTemp, slot.maxTokens, slotEnabled
+                                    )
+                                )
+                                slots = mgr.allSlots
+                                onToast("Saved ${slot.name}", false)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -15,7 +15,8 @@ data class AiRequestConfig(
     val modelId: String,
     val apiKey: String?,
     val protocol: String = "OPENAI_COMPAT", // OPENAI_COMPAT | GEMINI_REST | ANTHROPIC
-    val systemPrompt: String = "You are Donzyx AI, a senior mobile software engineering assistant for Full Web, Android APK, Python, and C++."
+    val systemPrompt: String = "You are Donzyx AI, a senior mobile software engineering assistant for Full Web, Android APK, Python, and C++.",
+    val temperature: Double = 0.1
 )
 
 data class ImageAttachment(
@@ -111,6 +112,7 @@ class AiRouter(private val client: OkHttpClient) {
 
         val bodyJson = JSONObject()
             .put("model", config.modelId)
+            .put("temperature", config.temperature)
             .put("messages", messages)
             .put("stream", onStreamToken != null)
 

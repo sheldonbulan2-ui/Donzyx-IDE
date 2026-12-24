@@ -36,7 +36,8 @@ data class ResolvedTurnConfig(
     val modelId: String,
     val apiKey: String?,
     val protocol: String,
-    val systemPrompt: String
+    val systemPrompt: String,
+    val temperature: Double = 0.1
 )
 
 data class ChatTurnState(

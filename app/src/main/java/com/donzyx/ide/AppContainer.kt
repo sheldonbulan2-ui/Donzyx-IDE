@@ -14,6 +14,9 @@ import com.donzyx.ide.core.service.ResumableDownloader
 import com.donzyx.ide.engine.ai.AiRouter
 import com.donzyx.ide.engine.ai.ChatTurnController
 import com.donzyx.ide.engine.ai.LocalLlamaEngine
+import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
+import com.donzyx.ide.engine.ai.pipeline.AiSlotManager
+import com.donzyx.ide.engine.ai.pipeline.ProjectContextInjector
 import com.donzyx.ide.engine.builders.CloudBuildClient
 import com.donzyx.ide.core.data.manifests.DistroEntry
 import com.donzyx.ide.engine.proot.BootstrapUpdate
@@ -52,6 +55,9 @@ class AppContainer(val context: Context) {
     val prootRuntime = PRootRuntime(context, downloader)
     val webServer = LocalWebServerManager()
     val aiRouter = AiRouter(okHttpClient)
+    val aiSlotManager = AiSlotManager(context, keystore)
+    val projectContextInjector = ProjectContextInjector(context)
+    val aiAutoFixRunner = AiAutoFixRunner(context, aiSlotManager, projectContextInjector, keystore, okHttpClient)
     val cloudBuild = CloudBuildClient(okHttpClient)
     val localLlama = LocalLlamaEngine(
         modelsDir = prootRuntime.localModelsDir,

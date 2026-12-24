@@ -1,12 +1,12 @@
 {
-  "latestVersion": "2.6.0-stable",
-  "latestVersionCode": 1125,
+  "latestVersion": "2.7.0-stable",
+  "latestVersionCode": 1126,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-24",
-  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.6.0-debug.apk",
+  "downloadUrl": "https://github.com/sheldonbulan2-ui/Donzyx-IDE/raw/fix/real-runtime-and-auth/releases/Donzyx-IDE-v2.7.0-debug.apk",
   "changelog": [
-    "Fixed Microphone & Upload Images auto-back/recreation bug permanently: moved Photo Picker, GetContent, OpenDocument, Camera, Mic permission, and System Voice launchers onto MainActivity (frame-0 registration before setContent) with saved route restoration via onSaveInstanceState and AppContainer",
-    "Added full OEM configChanges in AndroidManifest (uiMode, smallestScreenSize, density, fontScale, locale, layoutDirection) so external Gallery/Camera/Voice overlays stop resetting the app back to Home",
-    "Hardened VoiceCodingScreen (RecognitionService resolve check, MainLooper lifecycle, removed external bounce loop, added Use in AI Chat button) and OOM-safe RGB_565 avatar decoding in Profile"
+    "Built-in AI Slot Manager & Quality Output Pipeline (auto-applied silently on every new project): hidden system_prompt.txt, ai_slots.json (Slot 1 Primary temp 0.1 + Slot 2 Fallback / Auto-Fix temp 0.0), keyword RAG snippets.json, error_fixes.json, and 4 Golden Templates",
+    "Added StrictOutputParser Quality Gate (<file_edit>/<summary> extraction, fence stripping, truncation/empty/placeholder rejection), ProjectContextInjector (40-file tree, config files, target file, max 2 RAG snippets), and 3-attempt AiAutoFixRunner with Slot 2 fallback & Undo snapshot",
+    "Added live Task Checklist Box with spinning circle animations during AI generation & Quality Auto-Fix, organized FormattedAiMessage cards (Summary, Copy-ready code/file_edit blocks, headings, bullets, bold), compact Edit & Retry buttons on sent user prompts, AI Slots settings UI, and Terminal/Compiler Quality Auto-Fix button"
   ]
 }

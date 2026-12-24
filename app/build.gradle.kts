@@ -14,8 +14,8 @@ android {
         applicationId = "com.donzyx.ide"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1125
-        versionName = "2.6.0-stable"
+        versionCode = 1126
+        versionName = "2.7.0-stable"
 
         buildConfigField("String", "AUTH_API_URL", "\"https://donzyx-ide-panel.vercel.app\"")
         buildConfigField("String", "OAUTH_REDIRECT_URI", "\"donzyxide://auth/callback\"")

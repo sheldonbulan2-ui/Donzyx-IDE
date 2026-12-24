@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -117,10 +119,12 @@ import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
+import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
 import com.donzyx.ide.engine.builders.WorkflowRunSummary
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.terminal.TerminalLine
 import com.donzyx.ide.engine.terminal.TerminalLineKind
+import com.donzyx.ide.features.agent.TaskChecklistCard
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.launch
@@ -835,6 +839,15 @@ fun StackConsoleScreen(
     var cmakePath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
     var probing by remember(verifiedDistro) { mutableStateOf(false) }
 
+    var fixRunning by remember { mutableStateOf(false) }
+    var fixDone by remember { mutableStateOf(false) }
+    var fixFailed by remember { mutableStateOf(false) }
+    var fixStatus by remember { mutableStateOf("") }
+    var fixSteps by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fixActiveIdx by remember { mutableIntStateOf(0) }
+    var fixSummary by remember { mutableStateOf("") }
+    var fixCanUndo by remember { mutableStateOf(container.aiAutoFixRunner.canUndo()) }
+
     val activeSourceFile = remember(targetFile, project, mode) {
         val clean = targetFile.trim().replace('\\', '/')
         when {
@@ -920,6 +933,60 @@ fun StackConsoleScreen(
                 container.terminalManager.executeCommand(tabId, text, cwd)
             }
         }
+    }
+
+    fun triggerQualityAutoFix() {
+        val proj = project ?: return
+        val errLog = container.terminalManager.buildAiErrorContext(tabId)
+        fixRunning = true
+        fixDone = false
+        fixFailed = false
+        fixSummary = ""
+        fixStatus = "Starting..."
+        container.aiAutoFixRunner.runAutoFixFromLog(
+            File(proj.rootPath),
+            activeSourceFile,
+            errLog,
+            object : AiAutoFixRunner.Callback {
+                override fun onProgress(
+                    attempt: Int,
+                    maxAttempts: Int,
+                    slotName: String,
+                    statusMessage: String,
+                    checklistSteps: MutableList<String>,
+                    activeStepIndex: Int
+                ) {
+                    fixStatus = "$statusMessage ($slotName)"
+                    fixSteps = checklistSteps.toList()
+                    fixActiveIdx = activeStepIndex
+                }
+
+                override fun onSuccess(
+                    filePath: String,
+                    summary: String,
+                    previousContent: String,
+                    newContent: String,
+                    slotUsed: String,
+                    attemptsUsed: Int
+                ) {
+                    fixRunning = false
+                    fixDone = true
+                    fixFailed = false
+                    fixStatus = "Fixed ($attemptsUsed/3)"
+                    fixSummary = "$filePath updated by $slotUsed: $summary"
+                    fixCanUndo = container.aiAutoFixRunner.canUndo()
+                }
+
+                override fun onFailure(lastError: String, attemptsUsed: Int) {
+                    fixRunning = false
+                    fixDone = false
+                    fixFailed = true
+                    fixStatus = "Failed ($attemptsUsed/3)"
+                    fixSummary = lastError
+                    fixCanUndo = container.aiAutoFixRunner.canUndo()
+                }
+            }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
@@ -1016,6 +1083,51 @@ fun StackConsoleScreen(
             },
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.md)
         )
+        if (fixRunning || fixDone || fixFailed) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TaskChecklistCard(
+                    title = "Quality Auto-Fix • $activeSourceFile",
+                    steps = fixSteps.ifEmpty {
+                        listOf(
+                            "Inject project context & RAG snippets",
+                            "Generate complete file (Attempt 1/3)",
+                            "Validate Quality Gate (<file_edit> & no TODOs)",
+                            "Apply safe edit & save Undo snapshot"
+                        )
+                    },
+                    activeStepIndex = fixActiveIdx,
+                    failed = fixFailed,
+                    completed = fixDone,
+                    statusDetail = fixStatus
+                )
+                if (fixSummary.isNotBlank() || fixCanUndo) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            fixSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (fixFailed) c.error else c.success,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (fixCanUndo) {
+                            TextButton(onClick = {
+                                if (container.aiAutoFixRunner.undoLastEdit()) {
+                                    fixCanUndo = false
+                                    fixDone = false
+                                    fixSummary = "Reverted last Auto-Fix edit."
+                                }
+                            }) {
+                                Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Undo")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1046,7 +1158,18 @@ fun StackConsoleScreen(
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
             Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
+                if (tab?.lastExitCode != null && tab.lastExitCode != 0 && project != null) {
+                    DonzyxButton(
+                        text = if (fixRunning) "Fixing..." else "Quality Auto-Fix",
+                        variant = ButtonVariant.Secondary,
+                        loading = fixRunning,
+                        leadingIcon = Icons.Rounded.AutoFixHigh,
+                        enabled = !fixRunning && tab.running != true,
+                        onClick = ::triggerQualityAutoFix
+                    )
+                } else {
+                    DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
+                }
                 DonzyxButton(
                     text = when {
                         tab?.running == true -> if (mode == "PYTHON") "Running..." else "Compiling..."
@@ -1077,10 +1200,57 @@ fun TerminalScreen(
     val tabs by container.terminalManager.tabs.collectAsState()
     val activeTabId by container.terminalManager.activeTabId.collectAsState()
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+    val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
+    val activeSettings by container.settingsStore.settings.collectAsState(initial = com.donzyx.ide.core.data.datastore.AppSettings())
+    val activeProject = remember(allProjects, activeSettings.activeProjectId) {
+        allProjects.firstOrNull { it.id == activeSettings.activeProjectId } ?: allProjects.firstOrNull()
+    }
     var input by remember { mutableStateOf("") }
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
     var historyCursor by remember(activeTabId) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
+
+    var fixRunning by remember { mutableStateOf(false) }
+    var fixDone by remember { mutableStateOf(false) }
+    var fixFailed by remember { mutableStateOf(false) }
+    var fixStatus by remember { mutableStateOf("") }
+    var fixSteps by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fixActiveIdx by remember { mutableIntStateOf(0) }
+    var fixSummary by remember { mutableStateOf("") }
+    var fixCanUndo by remember { mutableStateOf(container.aiAutoFixRunner.canUndo()) }
+
+    fun triggerTerminalAutoFix() {
+        val proj = activeProject ?: return
+        val target = proj.entryFile.ifBlank { "main.py" }
+        val errLog = container.terminalManager.buildAiErrorContext(activeTab.id)
+        fixRunning = true; fixDone = false; fixFailed = false; fixSummary = ""; fixStatus = "Starting..."
+        container.aiAutoFixRunner.runAutoFixFromLog(
+            File(proj.rootPath),
+            target,
+            errLog,
+            object : AiAutoFixRunner.Callback {
+                override fun onProgress(attempt: Int, maxAttempts: Int, slotName: String, statusMessage: String, checklistSteps: MutableList<String>, activeStepIndex: Int) {
+                    fixStatus = "$statusMessage ($slotName)"
+                    fixSteps = checklistSteps.toList()
+                    fixActiveIdx = activeStepIndex
+                }
+                override fun onSuccess(filePath: String, summary: String, previousContent: String, newContent: String, slotUsed: String, attemptsUsed: Int) {
+                    fixRunning = false; fixDone = true; fixFailed = false
+                    fixStatus = "Fixed ($attemptsUsed/3)"
+                    fixSummary = "$filePath updated by $slotUsed: $summary"
+                    fixCanUndo = container.aiAutoFixRunner.canUndo()
+                    onToast("Quality Auto-Fix applied to $filePath", false)
+                }
+                override fun onFailure(lastError: String, attemptsUsed: Int) {
+                    fixRunning = false; fixDone = false; fixFailed = true
+                    fixStatus = "Failed ($attemptsUsed/3)"
+                    fixSummary = lastError
+                    fixCanUndo = container.aiAutoFixRunner.canUndo()
+                    onToast("Auto-Fix failed: $lastError", true)
+                }
+            }
+        )
+    }
 
     LaunchedEffect(activeTab.lines.size, activeTabId) {
         if (activeTab.lines.isNotEmpty()) listState.animateScrollToItem(activeTab.lines.size - 1)
@@ -1193,6 +1363,60 @@ fun TerminalScreen(
                 .fillMaxWidth()
                 .padding(horizontal = DonzyxSpacing.md)
         )
+
+        if (fixRunning || fixDone || fixFailed) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TaskChecklistCard(
+                    title = "Quality Auto-Fix • ${activeProject?.entryFile.orEmpty().ifBlank { "project" }}",
+                    steps = fixSteps.ifEmpty {
+                        listOf(
+                            "Inject project context & RAG snippets",
+                            "Generate complete file (Attempt 1/3)",
+                            "Validate Quality Gate (<file_edit> & no TODOs)",
+                            "Apply safe edit & save Undo snapshot"
+                        )
+                    },
+                    activeStepIndex = fixActiveIdx,
+                    failed = fixFailed,
+                    completed = fixDone,
+                    statusDetail = fixStatus
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (fixSummary.isNotBlank()) {
+                        Text(fixSummary, style = MaterialTheme.typography.labelSmall, color = if (fixFailed) c.error else c.success, modifier = Modifier.weight(1f))
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (fixCanUndo) {
+                        TextButton(onClick = {
+                            if (container.aiAutoFixRunner.undoLastEdit()) {
+                                fixCanUndo = false; fixDone = false
+                                onToast("Reverted last Auto-Fix edit", false)
+                            }
+                        }) {
+                            Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Undo")
+                        }
+                    }
+                }
+            }
+        } else if (activeTab.lastExitCode != null && activeTab.lastExitCode != 0 && activeProject != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                DonzyxButton(
+                    text = "Quality Auto-Fix (${activeProject.entryFile.substringAfterLast('/')})",
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = Icons.Rounded.AutoFixHigh,
+                    onClick = ::triggerTerminalAutoFix
+                )
+            }
+        }
 
         // Authentic Termux Extra-Keys Row
         Row(

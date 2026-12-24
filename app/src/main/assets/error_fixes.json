@@ -1,0 +1,12 @@
+{
+  "NetworkOnMainThreadException": "Move all HTTP/socket I/O off the UI thread using OkHttp enqueue(), ExecutorService, or Kotlin Dispatchers.IO, and post UI updates via runOnUiThread().",
+  "cannot find symbol": "Check missing import statements, exact identifier/method casing, ViewBinding field names, or ensure the class/method is declared in the same package and listed in build.gradle.",
+  "Duplicate class": "Remove duplicate dependency versions or conflicting legacy support libraries in build.gradle (use AndroidX equivalents and check transitive dependencies).",
+  "SecurityException": "Verify the required <uses-permission> is declared in AndroidManifest.xml and granted at runtime with Build.VERSION.SDK_INT guards before calling the protected API.",
+  "NullPointerException": "Null-check objects returned by getIntent(), getArguments(), findViewById(), Response.body(), and lifecycle-bound ViewBinding references (clear binding in onDestroy()).",
+  "Call requires API level": "Guard calls newer than minSdk (26) with `if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.<VERSION>)` and provide a safe fallback branch for older Android versions.",
+  "SyntaxError": "Check for unclosed quotes, braces, parentheses, missing commas, invalid JSON keys, or mismatched ES module/CommonJS syntax near the reported line number.",
+  "Unexpected token": "Inspect the token right before the reported line for missing semicolons, braces, brackets, trailing commas in JSON, or malformed HTML/PHP tags.",
+  "SQLSTATE": "Verify database DSN/host/credentials, confirm the table and column names match the schema, and use parameterized PDO prepared statements.",
+  "PDOException": "Wrap PDO creation and execute() inside try/catch, enable PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, and verify the PHP PDO driver extension is installed."
+}
