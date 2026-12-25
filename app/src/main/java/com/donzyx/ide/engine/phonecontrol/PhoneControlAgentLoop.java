@@ -1,6 +1,9 @@
 package com.donzyx.ide.engine.phonecontrol;
 
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.view.KeyEvent;
 
 import com.donzyx.ide.engine.ai.pipeline.MultiProtocolAiClient;
 
@@ -13,6 +16,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -178,6 +183,7 @@ public class PhoneControlAgentLoop {
     private void runLoop(String initialGoal) {
         String activeGoal = initialGoal;
         String systemPrompt = readAsset("phone_control_prompt.txt");
+        Deque<String> recentHistory = new ArrayDeque<>();
         overlayManager.setGlowState(EdgeGlowOverlayView.GlowState.ACTIVE);
 
         try {
@@ -185,6 +191,7 @@ public class PhoneControlAgentLoop {
                 String steer = voiceTextManager.pollPendingInstruction();
                 if (steer != null && !steer.isEmpty()) {
                     activeGoal = steer;
+                    recentHistory.clear();
                     overlayManager.showHudAndHighlight("Steering: " + steer, null);
                 }
 
@@ -196,7 +203,7 @@ public class PhoneControlAgentLoop {
                 overlayManager.showHudAndHighlight("Step " + step + "/" + MAX_STEPS + ": Observing screen...", null);
                 ScreenVisionCaptureManager.ScreenSnapshot snap = captureManager.captureEphemeral();
                 try {
-                    String rawReply = callVisionProvider(systemPrompt, activeGoal, snap);
+                    String rawReply = callVisionProvider(systemPrompt, activeGoal, snap, recentHistory);
                     ParsedAction parsed = parseActionJson(rawReply);
                     if (parsed == null) {
                         overlayManager.showHudAndHighlight("Could not parse AI action; retrying...", null);
@@ -227,6 +234,13 @@ public class PhoneControlAgentLoop {
                     );
 
                     boolean done = executeAction(parsed);
+                    String histEntry = "Step " + step + ": " + parsed.type +
+                            (parsed.packageName.isEmpty() ? "" : " pkg=" + parsed.packageName) +
+                            (parsed.text.isEmpty() ? "" : " text=\"" + parsed.text + "\"") +
+                            (parsed.hudText.isEmpty() ? "" : " (" + parsed.hudText + ")");
+                    recentHistory.addLast(histEntry);
+                    while (recentHistory.size() > 6) recentHistory.removeFirst();
+
                     if (done) {
                         overlayManager.showHudAndHighlight(parsed.message.isEmpty() ? "Task completed." : parsed.message, null);
                         Thread.sleep(900L);
@@ -262,8 +276,38 @@ public class PhoneControlAgentLoop {
             case "type":
                 touchEngine.typeTextSync(a.text);
                 return false;
+            case "type_and_submit":
+                if (a.x > 0 && a.y > 0) {
+                    overlayManager.animateTap(a.x, a.y);
+                    touchEngine.tapSync(a.x, a.y);
+                    Thread.sleep(280L);
+                }
+                touchEngine.typeTextSync(a.text);
+                Thread.sleep(200L);
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_ENTER);
+                return false;
+            case "search_web": {
+                String q = Uri.encode(a.text != null ? a.text.trim() : "");
+                openExternalUrl("https://www.google.com/search?q=" + q);
+                return false;
+            }
+            case "search_youtube": {
+                String q = Uri.encode(a.text != null ? a.text.trim() : "");
+                openExternalUrl("https://www.youtube.com/results?search_query=" + q);
+                return false;
+            }
+            case "open_url": {
+                String u = a.text != null ? a.text.trim() : "";
+                if (!u.isEmpty()) {
+                    if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                        u = "https://" + u;
+                    }
+                    openExternalUrl(u);
+                }
+                return false;
+            }
             case "key":
-                touchEngine.pressKeySync(a.keyCode);
+                touchEngine.pressKeySync(resolveKeyCode(a.keyCode, a.text));
                 return false;
             case "launch_app":
                 touchEngine.launchAppSync(a.packageName);
@@ -302,7 +346,37 @@ public class PhoneControlAgentLoop {
         return approved.get();
     }
 
-    private String callVisionProvider(String systemPrompt, String goal, ScreenVisionCaptureManager.ScreenSnapshot snap) throws Exception {
+    private void openExternalUrl(String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int resolveKeyCode(int numericCode, String keyName) {
+        if (numericCode > 0) return numericCode;
+        if (keyName == null) return KeyEvent.KEYCODE_ENTER;
+        switch (keyName.trim().toLowerCase(Locale.US)) {
+            case "back": return KeyEvent.KEYCODE_BACK;
+            case "home": return KeyEvent.KEYCODE_HOME;
+            case "recents":
+            case "app_switch": return KeyEvent.KEYCODE_APP_SWITCH;
+            case "delete":
+            case "backspace": return KeyEvent.KEYCODE_DEL;
+            case "search": return KeyEvent.KEYCODE_SEARCH;
+            case "enter":
+            default: return KeyEvent.KEYCODE_ENTER;
+        }
+    }
+
+    private String callVisionProvider(
+            String systemPrompt,
+            String goal,
+            ScreenVisionCaptureManager.ScreenSnapshot snap,
+            Deque<String> recentHistory
+    ) throws Exception {
         VisionProviderResolver resolver = this.providerResolver;
         if (resolver == null) {
             throw new IOException("No AI API key configured. Add an API key in Settings > API Keys.");
@@ -316,7 +390,17 @@ public class PhoneControlAgentLoop {
             overlayManager.showHudAndHighlight("Note: " + cfg.modelId + " may use UI tree only.", null);
         }
 
+        StringBuilder histSb = new StringBuilder();
+        if (recentHistory.isEmpty()) {
+            histSb.append("None yet (Step 1).");
+        } else {
+            for (String h : recentHistory) {
+                histSb.append("- ").append(h).append('\n');
+            }
+        }
+
         String metaPrompt = "GOAL: " + goal +
+                "\nRECENT_HISTORY:\n" + histSb +
                 "\nSCREEN: " + snap.screenWidth + "x" + snap.screenHeight +
                 "\nUI_TREE_JSON: " + snap.uiTreeJson;
 
@@ -324,7 +408,7 @@ public class PhoneControlAgentLoop {
                 client, cfg.protocol, cfg.baseUrl, cfg.modelId, cfg.apiKey,
                 systemPrompt, metaPrompt,
                 snap.base64Jpeg.isEmpty() ? null : snap.base64Jpeg,
-                0.15, 1024
+                0.2, 1024
         );
     }
 

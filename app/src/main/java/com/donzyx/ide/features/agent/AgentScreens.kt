@@ -135,6 +135,8 @@ import com.donzyx.ide.engine.ai.DiffLineKind
 import com.donzyx.ide.engine.ai.ImageAttachment
 import com.donzyx.ide.engine.ai.ResolvedTurnConfig
 import com.donzyx.ide.engine.builders.ProjectScaffolder
+import com.donzyx.ide.engine.phonecontrol.PhoneControlForegroundService
+import com.donzyx.ide.engine.phonecontrol.PhoneControlOverlayManager
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
 import kotlinx.coroutines.Dispatchers
@@ -165,47 +167,43 @@ fun AiChatScreen(
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val allDiffs by container.database.diffSnapshotDao().observeAll().collectAsState(initial = emptyList())
 
+    val isNoProjectSelected = settings.activeProjectId == "__none__"
     val activeProject = remember(allProjects, settings.activeProjectId) {
-        allProjects.firstOrNull { it.id == settings.activeProjectId } ?: allProjects.firstOrNull()
+        if (settings.activeProjectId == "__none__") null
+        else allProjects.firstOrNull { it.id == settings.activeProjectId } ?: allProjects.firstOrNull()
     }
+    val chatProjectScopeKey = activeProject?.id ?: "__none__"
 
-    val activeThreads by remember(activeProject?.id) {
-        val pid = activeProject?.id
-        if (pid != null) container.database.chatDao().observeActiveThreadsForProject(pid)
-        else container.database.chatDao().observeActiveThreads()
+    val activeThreads by remember(chatProjectScopeKey) {
+        container.database.chatDao().observeActiveThreadsForProject(chatProjectScopeKey)
     }.collectAsState(initial = emptyList())
 
-    // Strict per-project AI chat binding: each project keeps its own isolated conversations.
-    LaunchedEffect(activeProject?.id) {
-        val pid = activeProject?.id ?: return@LaunchedEffect
+    // Strict per-project (and No Project) AI chat binding: conversations never mix.
+    LaunchedEffect(chatProjectScopeKey) {
         val curThreadId = turnState.activeThreadId
         if (curThreadId != null) {
             val thread = container.database.chatDao().getThreadById(curThreadId)
-            if (thread == null || thread.projectId != pid) {
+            val threadKey = thread?.projectId ?: "__none__"
+            if (thread == null || threadKey != chatProjectScopeKey) {
                 container.chatTurnController.startFreshChat()
             }
-        } else if (turnState.isDraft && !turnState.sending) {
-            // Keep clean draft if already fresh
         }
     }
 
-    LaunchedEffect(activeProject?.id, activeThreads) {
-        val pid = activeProject?.id ?: return@LaunchedEffect
+    LaunchedEffect(chatProjectScopeKey, activeThreads) {
         if (turnState.activeThreadId == null && turnState.isDraft && !turnState.sending && turnState.optimisticMessages.isEmpty()) {
-            val matching = activeThreads.firstOrNull { it.projectId == pid }
+            val matching = activeThreads.firstOrNull { (it.projectId ?: "__none__") == chatProjectScopeKey }
             if (matching != null) {
                 container.chatTurnController.openThread(matching.id)
             }
         }
     }
 
-    val threadMatchesProject = remember(threadId, activeThreads, activeProject?.id, turnState.isDraft) {
-        val pid = activeProject?.id
+    val threadMatchesProject = remember(threadId, activeThreads, chatProjectScopeKey, turnState.isDraft) {
         when {
-            pid == null -> true
             threadId == null -> true
             turnState.isDraft -> true
-            activeThreads.any { it.id == threadId && it.projectId == pid } -> true
+            activeThreads.any { it.id == threadId && (it.projectId ?: "__none__") == chatProjectScopeKey } -> true
             else -> false
         }
     }
@@ -238,6 +236,7 @@ fun AiChatScreen(
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showFolderChooser by remember { mutableStateOf(false) }
     var showFolderTree by remember { mutableStateOf(false) }
+    var phoneControlMode by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -549,11 +548,42 @@ fun AiChatScreen(
         mainHandler.postDelayed({ bridge.pickImageForChat() }, 120L)
     }
 
+    fun launchPhoneControlGoal(rawGoal: String) {
+        val goal = rawGoal.trim()
+        if (goal.isEmpty()) {
+            onNavigate(Routes.PHONE_CONTROL)
+            return
+        }
+        if (!PhoneControlOverlayManager.canDrawOverlays(context)) {
+            onToast("Grant 'Display over other apps' in Phone Control first", true)
+            onNavigate(Routes.PHONE_CONTROL)
+            return
+        }
+        if (!container.overlayThemePrefs.isPhoneControlEnabled) {
+            container.overlayThemePrefs.setPhoneControlEnabled(true)
+        }
+        PhoneControlForegroundService.startSession(context, goal)
+        onToast("Phone Control started: $goal", false)
+    }
+
     fun sendMessage(retryText: String? = null) {
         if (liveListening) stopInlineVoice()
         val text = (retryText ?: prompt).trim()
         val imagesSnapshot = if (retryText != null) emptyList() else pendingImages.toList()
         if (text.isEmpty() && imagesSnapshot.isEmpty()) return
+
+        // Direct Phone Control trigger from AI Chat (/phone <goal> or Phone Control toggle active)
+        val isSlashPhone = text.startsWith("/phone", ignoreCase = true)
+        if (isSlashPhone || (phoneControlMode && imagesSnapshot.isEmpty())) {
+            val goal = if (isSlashPhone) text.removePrefix("/phone").removePrefix("/Phone").trim() else text
+            if (retryText == null) {
+                prompt = ""
+                voiceBaseText = ""
+            }
+            launchPhoneControlGoal(goal)
+            return
+        }
+
         if (retryText == null) {
             prompt = ""
             voiceBaseText = ""
@@ -571,7 +601,7 @@ fun AiChatScreen(
 
         container.chatTurnController.dispatchPrompt(
             promptText = effectiveText,
-            projectId = activeProject?.id,
+            projectId = chatProjectScopeKey,
             modelId = resolvedActiveProvider?.modelId ?: settings.activeModelId,
             imagesCount = imagesSnapshot.size,
             prepareAttachments = { imagesSnapshot },
@@ -807,10 +837,10 @@ fun AiChatScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (activeProject != null) {
-                            "${activeProject.name}  •  ${projectFiles.size} file${if (projectFiles.size == 1) "" else "s"}"
-                        } else {
-                            "No folder connected — tap to choose"
+                        text = when {
+                            activeProject != null -> "${activeProject.name}  •  ${projectFiles.size} file${if (projectFiles.size == 1) "" else "s"}"
+                            isNoProjectSelected -> "No Project  •  General Chat"
+                            else -> "No folder connected — tap to choose"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = c.textPrimary,
@@ -1201,7 +1231,7 @@ fun AiChatScreen(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("/architect ", "/explain ", "/fix ", "/refactor ", "/test ").forEach { act ->
+                listOf("/phone ", "/architect ", "/explain ", "/fix ", "/refactor ", "/test ").forEach { act ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = c.surfaceElevated,
@@ -1349,6 +1379,30 @@ fun AiChatScreen(
                         }
                     }
 
+                    // Phone Control quick mode toggle inside AI Chat
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (phoneControlMode) c.accent.copy(alpha = 0.16f) else Color.Transparent,
+                        border = BorderStroke(1.dp, if (phoneControlMode) c.accent else c.borderSubtle),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clickable {
+                                phoneControlMode = !phoneControlMode
+                                onToast(
+                                    if (phoneControlMode) "Phone Control Mode ON — type any phone task"
+                                    else "Back to normal AI Chat",
+                                    false
+                                )
+                            }
+                    ) {
+                        Text(
+                            text = if (phoneControlMode) "Phone ON" else "Phone",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (phoneControlMode) c.accent else c.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+
                     // Inline Live Voice Microphone toggle
                     IconButton(
                         onClick = ::toggleInlineVoice,
@@ -1411,7 +1465,8 @@ fun AiChatScreen(
             Column(modifier = Modifier.padding(DonzyxSpacing.lg), verticalArrangement = Arrangement.spacedBy(DonzyxSpacing.md)) {
                 Text("Add to Chat", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = c.textPrimary)
                 val tiles = listOf(
-                    Triple("Choose Folder", "Connect or create folder", Icons.Rounded.FolderOpen to c.accent),
+                    Triple("Choose Folder", "Project or No Project", Icons.Rounded.FolderOpen to c.accent),
+                    Triple("Phone Control", "Control any app on phone", Icons.Rounded.GraphicEq to Color(0xFF06B6D4)),
                     Triple("Project Files", "Browse connected files", Icons.Rounded.Code to c.info),
                     Triple("Upload Image", "Screenshot or wireframe", Icons.Rounded.Image to Color(0xFF60A5FA)),
                     Triple("Take Photo", "Camera capture", Icons.Rounded.CameraAlt to Color(0xFF34D399)),
@@ -1428,6 +1483,10 @@ fun AiChatScreen(
                                     showAttachSheet = false
                                     when (title) {
                                         "Choose Folder" -> showFolderChooser = true
+                                        "Phone Control" -> {
+                                            phoneControlMode = true
+                                            onToast("Phone Control Mode ON — type or speak any task!", false)
+                                        }
                                         "Project Files" -> onNavigate(Routes.explorer(activeProject?.id ?: "active"))
                                         "Upload Image" -> openGallerySafe()
                                         "Take Photo" -> openCameraSafe()
@@ -1518,6 +1577,29 @@ fun AiChatScreen(
 
                     HorizontalDivider(color = c.borderSubtle)
 
+                    // No Project (General AI Chat) option
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                container.chatTurnController.startFreshChat()
+                                showFolderTree = false
+                                scope.launch { container.settingsStore.setActiveProject("__none__") }
+                                showFolderChooser = false
+                                onToast("Switched to No Project (General Chat)", false)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                    ) {
+                        RadioButton(selected = activeProject == null, onClick = null)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("No Project (General Chat)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                            Text("Chat freely without connecting a folder", style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                        }
+                    }
+
                     if (allProjects.isEmpty()) {
                         Text(
                             "No project folders in Phone Storage/donzyxideprojects yet. Create one above.",
@@ -1562,7 +1644,7 @@ fun AiChatScreen(
     if (showThreadsDialog) {
         AlertDialog(
             onDismissRequest = { showThreadsDialog = false },
-            title = { Text("${activeProject?.name ?: "Workspace"} Chats (${activeThreads.size})") },
+            title = { Text("${activeProject?.name ?: "General Chat"} Chats (${activeThreads.size})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (activeThreads.isEmpty()) {
