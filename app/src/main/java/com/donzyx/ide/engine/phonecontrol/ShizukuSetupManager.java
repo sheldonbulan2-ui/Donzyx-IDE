@@ -53,6 +53,7 @@ public class ShizukuSetupManager {
     private final Context context;
     private volatile IPhoneControlService userService;
     private volatile boolean bound = false;
+    private volatile boolean autoConnectArmed = true;
     private StatusListener listener;
 
     private final Shizuku.UserServiceArgs serviceArgs;
@@ -74,7 +75,16 @@ public class ShizukuSetupManager {
     };
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
-        if (isPermissionGranted()) bindUserService();
+        if (isPermissionGranted()) {
+            bindUserService();
+        } else if (autoConnectArmed) {
+            try {
+                if (!Shizuku.isPreV11()) {
+                    Shizuku.requestPermission(REQUEST_CODE_SHIZUKU);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         notifyListener();
     };
 
@@ -183,6 +193,7 @@ public class ShizukuSetupManager {
     }
 
     public void openShizukuOrDownload() {
+        autoConnectArmed = true;
         try {
             if (isShizukuInstalled()) {
                 Intent launch = context.getPackageManager().getLaunchIntentForPackage(SHIZUKU_PACKAGE);
@@ -196,6 +207,51 @@ public class ShizukuSetupManager {
             web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(web);
         } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 1-tap smart connect:
+     * - Not installed -> opens Shizuku download page
+     * - Installed & stopped -> arms auto-connect and launches Shizuku immediately
+     * - Running & unauthorized -> prompts Shizuku permission dialog immediately
+     * - Running & authorized -> binds AIDL UserService immediately
+     */
+    public String quickConnect() {
+        autoConnectArmed = true;
+        if (!isShizukuInstalled()) {
+            openShizukuOrDownload();
+            return "Opening Shizuku download page...";
+        }
+        if (!isShizukuRunning()) {
+            openShizukuOrDownload();
+            return "Opening Shizuku — tap Start inside Shizuku and Donzyx will auto-connect.";
+        }
+        if (!isPermissionGranted()) {
+            requestTouchPermission();
+            return "Approve Shizuku permission prompt to connect.";
+        }
+        bindUserService();
+        notifyListener();
+        return "Shizuku connected and hardware touches ready.";
+    }
+
+    /**
+     * Opens Android Developer Options / Wireless Debugging directly for rapid Shizuku pairing.
+     */
+    public void openWirelessDebuggingSettings() {
+        autoConnectArmed = true;
+        try {
+            Intent dev = new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+            dev.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(dev);
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(fallback);
+            } catch (Exception ignored) {
+            }
         }
     }
 

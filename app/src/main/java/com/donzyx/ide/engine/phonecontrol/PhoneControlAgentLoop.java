@@ -2,11 +2,7 @@ package com.donzyx.ide.engine.phonecontrol;
 
 import android.content.Context;
 
-import com.donzyx.ide.BuildConfig;
-import com.donzyx.ide.core.security.KeystoreManager;
 import com.donzyx.ide.engine.ai.pipeline.MultiProtocolAiClient;
-import com.donzyx.ide.engine.ai.pro.ProModeLockManager;
-import com.donzyx.ide.engine.ai.pro.ProSlotRouter;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -23,21 +19,33 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 
 /**
- * Real-time Phone Control vision + UI-tree agent loop.
- * Strictly gated behind ProModeLockManager.canRunProMode() && OverlayThemePrefs.isPhoneControlEnabled().
+ * Real-time Phone Control vision + UI-tree automation loop.
+ * Uses the user's configured BYOK API key provider directly.
  * Enforces ZERO retention: clears ephemeral screenshot Base64 and UI tree buffers immediately after each step.
  */
 public class PhoneControlAgentLoop {
     private static final int MAX_STEPS = 20;
-    private static final MediaType JSON_MEDIA = MediaType.get("application/json; charset=utf-8");
+
+    public static class VisionProviderConfig {
+        public final String protocol;
+        public final String baseUrl;
+        public final String modelId;
+        public final String apiKey;
+
+        public VisionProviderConfig(String protocol, String baseUrl, String modelId, String apiKey) {
+            this.protocol = protocol != null ? protocol : "OPENAI_COMPAT";
+            this.baseUrl = baseUrl != null ? baseUrl : "";
+            this.modelId = modelId != null ? modelId : "";
+            this.apiKey = apiKey != null ? apiKey : "";
+        }
+    }
+
+    public interface VisionProviderResolver {
+        VisionProviderConfig resolve() throws Exception;
+    }
 
     public static class ParsedAction {
         public final String thought;
@@ -92,15 +100,13 @@ public class PhoneControlAgentLoop {
     }
 
     private final Context context;
-    private final ProModeLockManager lockManager;
     private final OverlayThemePrefs themePrefs;
-    private final ProSlotRouter slotRouter;
-    private final KeystoreManager keystore;
     private final OkHttpClient client;
     private final RealTouchEngine touchEngine;
     private final ScreenVisionCaptureManager captureManager;
     private final VoiceTextControlManager voiceTextManager;
     private final PhoneControlOverlayManager overlayManager;
+    private volatile VisionProviderResolver providerResolver;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -109,10 +115,7 @@ public class PhoneControlAgentLoop {
 
     public PhoneControlAgentLoop(
             Context context,
-            ProModeLockManager lockManager,
             OverlayThemePrefs themePrefs,
-            ProSlotRouter slotRouter,
-            KeystoreManager keystore,
             OkHttpClient client,
             RealTouchEngine touchEngine,
             ScreenVisionCaptureManager captureManager,
@@ -120,15 +123,16 @@ public class PhoneControlAgentLoop {
             PhoneControlOverlayManager overlayManager
     ) {
         this.context = context.getApplicationContext();
-        this.lockManager = lockManager;
         this.themePrefs = themePrefs;
-        this.slotRouter = slotRouter;
-        this.keystore = keystore;
         this.client = client;
         this.touchEngine = touchEngine;
         this.captureManager = captureManager;
         this.voiceTextManager = voiceTextManager;
         this.overlayManager = overlayManager;
+    }
+
+    public void setProviderResolver(VisionProviderResolver resolver) {
+        this.providerResolver = resolver;
     }
 
     public boolean isRunning() {
@@ -153,12 +157,13 @@ public class PhoneControlAgentLoop {
         paused.set(false);
         voiceTextManager.stopListening();
         voiceTextManager.clearQueue();
+        captureManager.releaseProjectionSession();
         overlayManager.hideAll();
     }
 
     public void startGoal(String initialGoal) {
-        if (!lockManager.canRunProMode() || !themePrefs.isPhoneControlEnabled()) {
-            overlayManager.showHudAndHighlight("Phone Control is locked or turned OFF.", null);
+        if (!themePrefs.isPhoneControlEnabled()) {
+            overlayManager.showHudAndHighlight("Phone Control is turned OFF.", null);
             return;
         }
         stopRequested.set(false);
@@ -172,12 +177,11 @@ public class PhoneControlAgentLoop {
 
     private void runLoop(String initialGoal) {
         String activeGoal = initialGoal;
-        String systemPrompt = readAsset("pro/phone_control_prompt.txt");
+        String systemPrompt = readAsset("phone_control_prompt.txt");
         overlayManager.setGlowState(EdgeGlowOverlayView.GlowState.ACTIVE);
 
         try {
             for (int step = 1; step <= MAX_STEPS && !stopRequested.get(); step++) {
-                // Drain mid-task voice/text steering immediately
                 String steer = voiceTextManager.pollPendingInstruction();
                 if (steer != null && !steer.isEmpty()) {
                     activeGoal = steer;
@@ -192,15 +196,14 @@ public class PhoneControlAgentLoop {
                 overlayManager.showHudAndHighlight("Step " + step + "/" + MAX_STEPS + ": Observing screen...", null);
                 ScreenVisionCaptureManager.ScreenSnapshot snap = captureManager.captureEphemeral();
                 try {
-                    String rawReply = callVisionSlot(systemPrompt, activeGoal, snap);
+                    String rawReply = callVisionProvider(systemPrompt, activeGoal, snap);
                     ParsedAction parsed = parseActionJson(rawReply);
                     if (parsed == null) {
-                        overlayManager.showHudAndHighlight("Could not parse AI action; waiting...", null);
+                        overlayManager.showHudAndHighlight("Could not parse AI action; retrying...", null);
                         Thread.sleep(500L);
                         continue;
                     }
 
-                    // Safety Gate before ANY sensitive action
                     SafetyGuard.SafetyCheckResult check = SafetyGuard.evaluate(
                             parsed.isSensitive,
                             parsed.sensitiveReason,
@@ -230,7 +233,6 @@ public class PhoneControlAgentLoop {
                         break;
                     }
                 } finally {
-                    // Strict Zero-Retention cleanup immediately after every step
                     snap.clear();
                 }
 
@@ -300,27 +302,18 @@ public class PhoneControlAgentLoop {
         return approved.get();
     }
 
-    private String callVisionSlot(String systemPrompt, String goal, ScreenVisionCaptureManager.ScreenSnapshot snap) throws IOException, JSONException {
-        ProSlotRouter.ProSlot slot = slotRouter.resolveSlot(ProSlotRouter.ROLE_CODER, false);
-        String provider = slot.provider;
-        String endpoint = slot.baseUrl;
-        String apiKey = slot.apiKey;
-        String model = slot.model;
-
-        if (apiKey == null || apiKey.isEmpty()) {
-            String relayOverride = keystore.getString(KeystoreManager.KEY_FREE_RELAY_URL, "");
-            endpoint = (relayOverride != null && !relayOverride.trim().isEmpty())
-                    ? relayOverride.trim()
-                    : BuildConfig.FREE_RELAY_URL;
-            provider = "openai_compatible";
-            apiKey = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN, "");
-            if (model == null || model.isEmpty()) {
-                model = "gemini-3.5-flash-lite";
-            }
+    private String callVisionProvider(String systemPrompt, String goal, ScreenVisionCaptureManager.ScreenSnapshot snap) throws Exception {
+        VisionProviderResolver resolver = this.providerResolver;
+        if (resolver == null) {
+            throw new IOException("No AI API key configured. Add an API key in Settings > API Keys.");
+        }
+        VisionProviderConfig cfg = resolver.resolve();
+        if (cfg == null || cfg.apiKey.isEmpty()) {
+            throw new IOException("Missing API key. Open Settings > API Keys to add your key.");
         }
 
-        if (isLikelyTextOnlyModel(model)) {
-            overlayManager.showHudAndHighlight("Warning: " + model + " may not support vision input.", null);
+        if (isLikelyTextOnlyModel(cfg.modelId)) {
+            overlayManager.showHudAndHighlight("Note: " + cfg.modelId + " may use UI tree only.", null);
         }
 
         String metaPrompt = "GOAL: " + goal +
@@ -328,10 +321,10 @@ public class PhoneControlAgentLoop {
                 "\nUI_TREE_JSON: " + snap.uiTreeJson;
 
         return MultiProtocolAiClient.call(
-                client, provider, endpoint, model, apiKey,
+                client, cfg.protocol, cfg.baseUrl, cfg.modelId, cfg.apiKey,
                 systemPrompt, metaPrompt,
                 snap.base64Jpeg.isEmpty() ? null : snap.base64Jpeg,
-                0.1, 1024
+                0.15, 1024
         );
     }
 

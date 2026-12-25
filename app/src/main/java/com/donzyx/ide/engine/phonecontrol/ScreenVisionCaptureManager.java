@@ -65,24 +65,61 @@ public class ScreenVisionCaptureManager {
     private volatile int projectionResultCode = 0;
     private volatile Intent projectionData = null;
 
+    // Persistent reusable Android 14/15-safe MediaProjection session (ephemeral RAM frames only)
+    private final Object projectionLock = new Object();
+    private MediaProjection activeProjection;
+    private VirtualDisplay activeVirtualDisplay;
+    private ImageReader activeReader;
+    private HandlerThread activeThread;
+    private Handler activeHandler;
+    private int activeWidth = 0;
+    private int activeHeight = 0;
+
     public ScreenVisionCaptureManager(ShizukuSetupManager shizuku, RealTouchEngine touchEngine) {
         this.shizuku = shizuku;
         this.touchEngine = touchEngine;
     }
 
     public void setMediaProjectionConsent(Context context, int resultCode, Intent data) {
+        releaseProjectionSession();
         this.appContext = context != null ? context.getApplicationContext() : null;
         this.projectionResultCode = resultCode;
         this.projectionData = data;
     }
 
     public boolean hasMediaProjectionConsent() {
-        return appContext != null && projectionData != null;
+        return appContext != null && (projectionData != null || activeProjection != null);
     }
 
     public void clearMediaProjectionConsent() {
+        releaseProjectionSession();
         this.projectionData = null;
         this.projectionResultCode = 0;
+    }
+
+    public void releaseProjectionSession() {
+        synchronized (projectionLock) {
+            if (activeVirtualDisplay != null) {
+                try { activeVirtualDisplay.release(); } catch (Exception ignored) {}
+                activeVirtualDisplay = null;
+            }
+            if (activeReader != null) {
+                try { activeReader.setOnImageAvailableListener(null, null); } catch (Exception ignored) {}
+                try { activeReader.close(); } catch (Exception ignored) {}
+                activeReader = null;
+            }
+            if (activeProjection != null) {
+                try { activeProjection.stop(); } catch (Exception ignored) {}
+                activeProjection = null;
+            }
+            if (activeThread != null) {
+                try { activeThread.quitSafely(); } catch (Exception ignored) {}
+                activeThread = null;
+            }
+            activeHandler = null;
+            activeWidth = 0;
+            activeHeight = 0;
+        }
     }
 
     public ScreenSnapshot captureEphemeral() {
@@ -130,83 +167,104 @@ public class ScreenVisionCaptureManager {
     }
 
     private String captureViaMediaProjection(int width, int height) {
-        Context ctx = appContext;
-        Intent data = projectionData;
-        if (ctx == null || data == null) return "";
-        MediaProjectionManager mpm = (MediaProjectionManager) ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        if (mpm == null) return "";
-
-        MediaProjection projection = null;
-        VirtualDisplay virtualDisplay = null;
-        ImageReader reader = null;
-        HandlerThread bgThread = null;
-        Bitmap rawBmp = null;
-        Bitmap scaled = null;
-        ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
-        try {
-            bgThread = new HandlerThread("donzyx-mp-cap");
-            bgThread.start();
-            Handler bgHandler = new Handler(bgThread.getLooper());
+        synchronized (projectionLock) {
+            Context ctx = appContext;
+            if (ctx == null) return "";
             int capW = Math.max(1, width);
             int capH = Math.max(1, height);
             int dpi = ctx.getResources().getDisplayMetrics().densityDpi;
-            reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
-            projection = mpm.getMediaProjection(projectionResultCode, data);
-            if (projection == null) return "";
 
-            CountDownLatch latch = new CountDownLatch(1);
-            AtomicReference<String> encodedRef = new AtomicReference<>("");
-            ImageReader finalReader = reader;
-            reader.setOnImageAvailableListener(r -> {
-                if (latch.getCount() == 0) return;
-                Image img = null;
-                try {
-                    img = finalReader.acquireLatestImage();
-                    if (img == null) return;
-                    Image.Plane[] planes = img.getPlanes();
-                    ByteBuffer buf = planes[0].getBuffer();
-                    int pixelStride = planes[0].getPixelStride();
-                    int rowStride = planes[0].getRowStride();
-                    int rowPadding = rowStride - pixelStride * capW;
-                    Bitmap b = Bitmap.createBitmap(capW + rowPadding / pixelStride, capH, Bitmap.Config.ARGB_8888);
-                    b.copyPixelsFromBuffer(buf);
-                    Bitmap cropped = Bitmap.createBitmap(b, 0, 0, capW, capH);
-                    if (cropped != b) b.recycle();
-                    encodedRef.set(scaleCompressAndRecycle(cropped));
-                    latch.countDown();
-                } catch (Throwable ignored) {
-                } finally {
-                    if (img != null) img.close();
+            try {
+                if (activeProjection == null) {
+                    Intent data = projectionData;
+                    if (data == null) return "";
+                    MediaProjectionManager mpm = (MediaProjectionManager) ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                    if (mpm == null) return "";
+                    activeThread = new HandlerThread("donzyx-mp-session");
+                    activeThread.start();
+                    activeHandler = new Handler(activeThread.getLooper());
+                    activeProjection = mpm.getMediaProjection(projectionResultCode, data);
+                    // Token is single-use on Android 14+; clear after creating the live projection
+                    projectionData = null;
+                    if (activeProjection == null) {
+                        releaseProjectionSession();
+                        return "";
+                    }
+                    // Mandatory on Android 14+ (targetSdk 34+) before createVirtualDisplay()
+                    activeProjection.registerCallback(new MediaProjection.Callback() {
+                        @Override
+                        public void onStop() {
+                            releaseProjectionSession();
+                        }
+                    }, activeHandler);
                 }
-            }, bgHandler);
 
-            virtualDisplay = projection.createVirtualDisplay(
-                    "donzyx_ephemeral_cap",
-                    capW, capH, dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    reader.getSurface(), null, bgHandler
-            );
-            latch.await(1500L, TimeUnit.MILLISECONDS);
-            return encodedRef.get();
-        } catch (Throwable ignored) {
-            return "";
-        } finally {
-            if (virtualDisplay != null) {
-                try { virtualDisplay.release(); } catch (Exception ignored) {}
+                if (activeReader == null || activeVirtualDisplay == null || activeWidth != capW || activeHeight != capH) {
+                    if (activeVirtualDisplay != null) {
+                        try { activeVirtualDisplay.release(); } catch (Exception ignored) {}
+                        activeVirtualDisplay = null;
+                    }
+                    if (activeReader != null) {
+                        try { activeReader.close(); } catch (Exception ignored) {}
+                        activeReader = null;
+                    }
+                    activeReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+                    activeVirtualDisplay = activeProjection.createVirtualDisplay(
+                            "donzyx_ephemeral_cap",
+                            capW, capH, dpi,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                            activeReader.getSurface(), null, activeHandler
+                    );
+                    activeWidth = capW;
+                    activeHeight = capH;
+                }
+
+                Image immediate = activeReader.acquireLatestImage();
+                if (immediate != null) {
+                    try {
+                        return extractImageBase64(immediate, capW, capH);
+                    } finally {
+                        immediate.close();
+                    }
+                }
+
+                CountDownLatch latch = new CountDownLatch(1);
+                AtomicReference<String> encodedRef = new AtomicReference<>("");
+                ImageReader readerRef = activeReader;
+                readerRef.setOnImageAvailableListener(r -> {
+                    if (latch.getCount() == 0) return;
+                    Image img = null;
+                    try {
+                        img = readerRef.acquireLatestImage();
+                        if (img == null) return;
+                        encodedRef.set(extractImageBase64(img, capW, capH));
+                        latch.countDown();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (img != null) img.close();
+                    }
+                }, activeHandler);
+                latch.await(1200L, TimeUnit.MILLISECONDS);
+                readerRef.setOnImageAvailableListener(null, null);
+                return encodedRef.get();
+            } catch (Throwable ignored) {
+                releaseProjectionSession();
+                return "";
             }
-            if (reader != null) {
-                try { reader.close(); } catch (Exception ignored) {}
-            }
-            if (projection != null) {
-                try { projection.stop(); } catch (Exception ignored) {}
-            }
-            if (bgThread != null) {
-                try { bgThread.quitSafely(); } catch (Exception ignored) {}
-            }
-            if (rawBmp != null && !rawBmp.isRecycled()) rawBmp.recycle();
-            if (scaled != null && !scaled.isRecycled()) scaled.recycle();
-            jpegOut.reset();
         }
+    }
+
+    private String extractImageBase64(Image img, int capW, int capH) {
+        Image.Plane[] planes = img.getPlanes();
+        ByteBuffer buf = planes[0].getBuffer();
+        int pixelStride = planes[0].getPixelStride();
+        int rowStride = planes[0].getRowStride();
+        int rowPadding = rowStride - pixelStride * capW;
+        Bitmap b = Bitmap.createBitmap(capW + Math.max(0, rowPadding / pixelStride), capH, Bitmap.Config.ARGB_8888);
+        b.copyPixelsFromBuffer(buf);
+        Bitmap cropped = Bitmap.createBitmap(b, 0, 0, capW, capH);
+        if (cropped != b) b.recycle();
+        return scaleCompressAndRecycle(cropped);
     }
 
     private String scaleCompressAndRecycle(Bitmap source) {

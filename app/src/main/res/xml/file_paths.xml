@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <external-path name="external_storage" path="." />
+    <external-files-path name="external_app_files" path="." />
     <files-path name="workspace" path="donzyx_workspace/" />
     <files-path name="build_outputs" path="build_outputs/" />
     <files-path name="logs" path="logs/" />
     <cache-path name="shared_cache" path="exports/" />
     <cache-path name="camera_cache" path="camera/" />
+    <cache-path name="apk_installer" path="apk_installer/" />
 </paths>

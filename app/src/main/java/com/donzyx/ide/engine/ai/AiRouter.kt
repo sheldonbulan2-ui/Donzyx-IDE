@@ -9,14 +9,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 data class AiRequestConfig(
     val endpoint: String,
     val modelId: String,
     val apiKey: String?,
     val protocol: String = "OPENAI_COMPAT", // OPENAI_COMPAT | GEMINI_REST | ANTHROPIC
-    val systemPrompt: String = "You are Donzyx AI, a senior mobile software engineering assistant for Full Web, Android APK, Python, and C++.",
-    val temperature: Double = 0.1
+    val systemPrompt: String = "You are Donzyx AI, a senior software engineering assistant.",
+    val temperature: Double = 0.45,
+    val maxTokens: Int = 8192
 )
 
 data class ImageAttachment(
@@ -35,10 +37,10 @@ data class AiReply(
 
 /**
  * Multi-protocol real HTTP/SSE AI client supporting:
- * 1. OpenAI-compatible (/v1/chat/completions — OpenRouter, Groq, Cerebras, DeepSeek, OpenAI, LAN Ollama, llama-server)
+ * 1. OpenAI-compatible (/v1/chat/completions — OpenRouter, Groq, DeepSeek, OpenAI, Together, Mistral, Ollama)
  * 2. Google Gemini REST API (streamGenerateContent?alt=sse)
  * 3. Anthropic Messages API (/v1/messages)
- * Supports Base64 image attachments for vision-capable models.
+ * Includes URL auto-normalization, legacy model ID healing, Deep Thinking extraction, and vision support.
  */
 class AiRouter(private val client: OkHttpClient) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -56,26 +58,37 @@ class AiRouter(private val client: OkHttpClient) {
                 config.endpoint.contains("localhost") ||
                 config.endpoint.contains("192.168.") ||
                 config.endpoint.contains("10.")
-            val isRelay = config.endpoint.contains("donzyx-free-relay") || config.endpoint.contains("workers.dev")
-            if (config.apiKey.isNullOrBlank() && !isLocal && !isRelay) {
-                error("API key not configured for ${config.modelId}. Open Settings > API Keys to add your key or configure a Donzyx Free Relay URL.")
+            val cleanKey = config.apiKey?.trim().orEmpty()
+            if (cleanKey.isEmpty() && !isLocal) {
+                error("API key is empty for ${config.modelId}. Open API Keys and paste a valid key.")
             }
+            val normalizedConfig = config.copy(apiKey = cleanKey)
 
             when (protocol) {
-                "GEMINI_REST" -> sendGeminiRest(config, history, images, started, onStreamToken)
-                "ANTHROPIC" -> sendAnthropic(config, history, images, started, onStreamToken)
-                else -> sendOpenAiCompat(config, history, images, started, onStreamToken)
+                "GEMINI_REST" -> sendGeminiRest(normalizedConfig, history, images, started, onStreamToken)
+                "ANTHROPIC" -> sendAnthropic(normalizedConfig, history, images, started, onStreamToken)
+                else -> sendOpenAiCompat(normalizedConfig, history, images, started, onStreamToken)
             }
         }
     }
 
-    private fun detectProtocol(config: AiRequestConfig): String = when {
-        config.protocol.equals("GEMINI_REST", true) -> "GEMINI_REST"
-        config.protocol.equals("ANTHROPIC", true) -> "ANTHROPIC"
-        config.endpoint.contains("api.anthropic.com", true) -> "ANTHROPIC"
-        config.endpoint.contains("generativelanguage.googleapis.com", true) &&
-            !config.endpoint.contains("/openai/", true) -> "GEMINI_REST"
-        else -> "OPENAI_COMPAT"
+    fun detectProtocol(config: AiRequestConfig): String {
+        val ep = config.endpoint.trim().lowercase()
+        val key = config.apiKey?.trim().orEmpty()
+        if (ep.contains("generativelanguage.googleapis.com") && ep.contains("/openai")) {
+            return "OPENAI_COMPAT"
+        }
+        if (ep.contains("api.anthropic.com") || key.startsWith("sk-ant-")) {
+            return "ANTHROPIC"
+        }
+        if (ep.contains("generativelanguage.googleapis.com") || (key.startsWith("AIza") && ep.isEmpty())) {
+            return "GEMINI_REST"
+        }
+        return when {
+            config.protocol.equals("GEMINI_REST", true) && !ep.contains("openrouter.ai") && !ep.contains("api.openai.com") && !ep.contains("api.groq.com") -> "GEMINI_REST"
+            config.protocol.equals("ANTHROPIC", true) -> "ANTHROPIC"
+            else -> "OPENAI_COMPAT"
+        }
     }
 
     private fun sendOpenAiCompat(
@@ -85,6 +98,9 @@ class AiRouter(private val client: OkHttpClient) {
         started: Long,
         onStreamToken: ((String) -> Unit)?
     ): AiReply {
+        val url = normalizeOpenAiUrl(config.endpoint)
+        val model = normalizeModelId(config.modelId, "OPENAI_COMPAT", url)
+
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", config.systemPrompt))
             history.forEachIndexed { idx, (role, text) ->
@@ -107,12 +123,10 @@ class AiRouter(private val client: OkHttpClient) {
             }
         }
 
-        val url = if (config.endpoint.contains("/chat/completions")) config.endpoint
-        else "${config.endpoint.trimEnd('/')}/chat/completions"
-
         val bodyJson = JSONObject()
-            .put("model", config.modelId)
+            .put("model", model)
             .put("temperature", config.temperature)
+            .put("max_tokens", config.maxTokens)
             .put("messages", messages)
             .put("stream", onStreamToken != null)
 
@@ -123,18 +137,24 @@ class AiRouter(private val client: OkHttpClient) {
         if (!config.apiKey.isNullOrBlank()) {
             reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
         }
+        if (url.contains("openrouter.ai", true)) {
+            reqBuilder.header("HTTP-Referer", "https://donzyx-ide-panel.vercel.app")
+            reqBuilder.header("X-Title", "Donzyx IDE")
+        }
 
         client.newCall(reqBuilder.build()).execute().use { response ->
             val rawBody = response.body ?: error("Empty response body (HTTP ${response.code})")
             if (!response.isSuccessful) {
-                val errText = rawBody.string().take(400)
-                DonzyxLogger.warn("AI", "OpenAI-compat HTTP ${response.code}: $errText")
-                error("HTTP ${response.code}: $errText")
+                val errText = rawBody.string().take(500)
+                DonzyxLogger.warn("AI", "OpenAI-compat HTTP ${response.code} ($url): $errText")
+                error("HTTP ${response.code}: ${extractReadableApiError(errText)}")
             }
 
             if (onStreamToken != null) {
                 val full = StringBuilder()
-                val thinkBuf = StringBuilder()
+                val nativeThink = StringBuilder()
+                var sentThinkOpen = false
+                var sentThinkClose = false
                 rawBody.charStream().buffered().useLines { lines ->
                     lines.forEach { line ->
                         val trimmed = line.trim()
@@ -145,9 +165,21 @@ class AiRouter(private val client: OkHttpClient) {
                                 val obj = JSONObject(data)
                                 val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
                                 val reasoning = delta?.optString("reasoning_content").orEmpty()
-                                if (reasoning.isNotEmpty()) thinkBuf.append(reasoning)
+                                    .ifEmpty { delta?.optString("reasoning").orEmpty() }
+                                if (reasoning.isNotEmpty()) {
+                                    nativeThink.append(reasoning)
+                                    if (!sentThinkOpen) {
+                                        sentThinkOpen = true
+                                        onStreamToken("<thinking>\n")
+                                    }
+                                    onStreamToken(reasoning)
+                                }
                                 val token = delta?.optString("content").orEmpty()
                                 if (token.isNotEmpty()) {
+                                    if (sentThinkOpen && !sentThinkClose) {
+                                        sentThinkClose = true
+                                        onStreamToken("\n</thinking>\n\n")
+                                    }
                                     full.append(token)
                                     onStreamToken(token)
                                 }
@@ -155,14 +187,29 @@ class AiRouter(private val client: OkHttpClient) {
                         }
                     }
                 }
-                return AiReply(full.toString(), thinkBuf.toString(), config.modelId, response.code, System.currentTimeMillis() - started)
+                val combined = if (nativeThink.isNotEmpty() && !full.contains("<thinking>") && !full.contains("<think>")) {
+                    "<thinking>\n${nativeThink}\n</thinking>\n\n$full"
+                } else {
+                    full.toString()
+                }
+                val extracted = splitThinking(combined, nativeThink.toString())
+                return AiReply(combined, extracted.first, model, response.code, System.currentTimeMillis() - started)
             } else {
                 val obj = JSONObject(rawBody.string())
                 val msg = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                val content = msg?.optString("content").orEmpty()
+                val reasoning = msg?.optString("reasoning_content").orEmpty()
+                    .ifEmpty { msg?.optString("reasoning").orEmpty() }
+                val combined = if (reasoning.isNotEmpty() && !content.contains("<thinking>") && !content.contains("<think>")) {
+                    "<thinking>\n$reasoning\n</thinking>\n\n$content"
+                } else {
+                    content
+                }
+                val extracted = splitThinking(combined, reasoning)
                 return AiReply(
-                    content = msg?.optString("content").orEmpty(),
-                    thinking = msg?.optString("reasoning_content").orEmpty(),
-                    modelUsed = config.modelId,
+                    content = combined,
+                    thinking = extracted.first,
+                    modelUsed = model,
                     httpStatus = response.code,
                     latencyMs = System.currentTimeMillis() - started
                 )
@@ -177,7 +224,7 @@ class AiRouter(private val client: OkHttpClient) {
         started: Long,
         onStreamToken: ((String) -> Unit)?
     ): AiReply {
-        val model = config.modelId.removePrefix("models/")
+        val model = normalizeModelId(config.modelId, "GEMINI_REST", config.endpoint)
         val action = if (onStreamToken != null) "streamGenerateContent?alt=sse&key=${config.apiKey.orEmpty()}"
         else "generateContent?key=${config.apiKey.orEmpty()}"
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:$action"
@@ -201,8 +248,13 @@ class AiRouter(private val client: OkHttpClient) {
             }
         }
 
+        val genConfig = JSONObject()
+            .put("temperature", config.temperature)
+            .put("maxOutputTokens", config.maxTokens)
+
         val bodyJson = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", config.systemPrompt))))
+            .put("generationConfig", genConfig)
             .put("contents", contents)
 
         val req = Request.Builder()
@@ -214,8 +266,8 @@ class AiRouter(private val client: OkHttpClient) {
         client.newCall(req).execute().use { response ->
             val rawBody = response.body ?: error("Empty Gemini response (HTTP ${response.code})")
             if (!response.isSuccessful) {
-                val errText = rawBody.string().take(400)
-                error("Gemini HTTP ${response.code}: $errText")
+                val errText = rawBody.string().take(500)
+                error("Gemini HTTP ${response.code}: ${extractReadableApiError(errText)}")
             }
             if (onStreamToken != null) {
                 val full = StringBuilder()
@@ -238,7 +290,8 @@ class AiRouter(private val client: OkHttpClient) {
                         }
                     }
                 }
-                return AiReply(full.toString(), "", model, response.code, System.currentTimeMillis() - started)
+                val outStr = full.toString()
+                return AiReply(outStr, splitThinking(outStr, "").first, model, response.code, System.currentTimeMillis() - started)
             } else {
                 val obj = JSONObject(rawBody.string())
                 val parts = obj.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
@@ -247,7 +300,7 @@ class AiRouter(private val client: OkHttpClient) {
                         append(parts?.optJSONObject(i)?.optString("text").orEmpty())
                     }
                 }
-                return AiReply(out, "", model, response.code, System.currentTimeMillis() - started)
+                return AiReply(out, splitThinking(out, "").first, model, response.code, System.currentTimeMillis() - started)
             }
         }
     }
@@ -259,8 +312,8 @@ class AiRouter(private val client: OkHttpClient) {
         started: Long,
         onStreamToken: ((String) -> Unit)?
     ): AiReply {
-        val url = if (config.endpoint.contains("/v1/messages")) config.endpoint
-        else "${config.endpoint.trimEnd('/')}/v1/messages"
+        val url = normalizeAnthropicUrl(config.endpoint)
+        val model = normalizeModelId(config.modelId, "ANTHROPIC", url)
 
         val messages = JSONArray().apply {
             history.forEachIndexed { idx, (role, text) ->
@@ -287,8 +340,9 @@ class AiRouter(private val client: OkHttpClient) {
         }
 
         val bodyJson = JSONObject()
-            .put("model", config.modelId)
-            .put("max_tokens", 4096)
+            .put("model", model)
+            .put("max_tokens", config.maxTokens)
+            .put("temperature", config.temperature)
             .put("system", config.systemPrompt)
             .put("messages", messages)
             .put("stream", onStreamToken != null)
@@ -304,8 +358,8 @@ class AiRouter(private val client: OkHttpClient) {
         client.newCall(req).execute().use { response ->
             val rawBody = response.body ?: error("Empty Anthropic response (HTTP ${response.code})")
             if (!response.isSuccessful) {
-                val errText = rawBody.string().take(400)
-                error("Anthropic HTTP ${response.code}: $errText")
+                val errText = rawBody.string().take(500)
+                error("Anthropic HTTP ${response.code}: ${extractReadableApiError(errText)}")
             }
             if (onStreamToken != null) {
                 val full = StringBuilder()
@@ -327,7 +381,8 @@ class AiRouter(private val client: OkHttpClient) {
                         }
                     }
                 }
-                return AiReply(full.toString(), "", config.modelId, response.code, System.currentTimeMillis() - started)
+                val outStr = full.toString()
+                return AiReply(outStr, splitThinking(outStr, "").first, model, response.code, System.currentTimeMillis() - started)
             } else {
                 val obj = JSONObject(rawBody.string())
                 val arr = obj.optJSONArray("content")
@@ -336,13 +391,91 @@ class AiRouter(private val client: OkHttpClient) {
                         append(arr?.optJSONObject(i)?.optString("text").orEmpty())
                     }
                 }
-                return AiReply(out, "", config.modelId, response.code, System.currentTimeMillis() - started)
+                return AiReply(out, splitThinking(out, "").first, model, response.code, System.currentTimeMillis() - started)
             }
         }
     }
 
     suspend fun testConnection(config: AiRequestConfig): Result<String> =
-        sendChat(config, listOf("user" to "Reply with strictly: OK")).map { reply ->
-            "HTTP ${reply.httpStatus} • ${reply.latencyMs}ms • ${reply.content.take(40).trim()}"
+        sendChat(config.copy(maxTokens = 64, temperature = 0.2), listOf("user" to "Reply with strictly: OK")).map { reply ->
+            "HTTP ${reply.httpStatus} • ${reply.latencyMs}ms • ${reply.modelUsed}"
         }
+
+    companion object {
+        private val thinkingTagRegex = Regex("""<(?:thinking|think)>([\s\S]*?)</(?:thinking|think)>""", RegexOption.IGNORE_CASE)
+
+        fun normalizeOpenAiUrl(rawEndpoint: String): String {
+            val trimmed = rawEndpoint.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return "https://openrouter.ai/api/v1/chat/completions"
+            if (trimmed.endsWith("/chat/completions", true)) return trimmed
+
+            val host = runCatching { URI(trimmed).host?.lowercase().orEmpty() }.getOrDefault("")
+            val path = runCatching { URI(trimmed).path?.lowercase().orEmpty() }.getOrDefault("")
+
+            return when {
+                host.contains("openrouter.ai") -> {
+                    if (path.contains("/api/v1")) "$trimmed/chat/completions"
+                    else "https://openrouter.ai/api/v1/chat/completions"
+                }
+                host.contains("api.groq.com") -> {
+                    if (path.contains("/openai/v1")) "$trimmed/chat/completions"
+                    else "https://api.groq.com/openai/v1/chat/completions"
+                }
+                host.contains("generativelanguage.googleapis.com") -> {
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                }
+                host in setOf("api.openai.com", "api.deepseek.com", "api.mistral.ai", "api.together.xyz", "api.cerebras.ai") -> {
+                    if (path.contains("/v1")) "$trimmed/chat/completions"
+                    else "$trimmed/v1/chat/completions"
+                }
+                else -> "$trimmed/chat/completions"
+            }
+        }
+
+        fun normalizeAnthropicUrl(rawEndpoint: String): String {
+            val trimmed = rawEndpoint.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return "https://api.anthropic.com/v1/messages"
+            return if (trimmed.endsWith("/v1/messages", true)) trimmed
+            else if (trimmed.endsWith("/v1", true)) "$trimmed/messages"
+            else "$trimmed/v1/messages"
+        }
+
+        /**
+         * Transparently heals non-existent/legacy model IDs (e.g. "gemini-3.5-flash-lite") so existing saved keys work immediately.
+         */
+        fun normalizeModelId(rawModelId: String, protocol: String, endpoint: String = ""): String {
+            val cleaned = rawModelId.trim().removePrefix("models/")
+            if (protocol == "GEMINI_REST" || endpoint.contains("generativelanguage.googleapis.com", true)) {
+                if (cleaned.isEmpty() || cleaned.startsWith("gemini-3.", true) || cleaned.equals("gemini-pro", true)) {
+                    return "gemini-2.5-flash"
+                }
+                return cleaned
+            }
+            if (protocol == "ANTHROPIC") {
+                return cleaned.ifEmpty { "claude-3-7-sonnet-latest" }
+            }
+            if (cleaned.startsWith("gemini-3.", true)) {
+                return "gemini-2.5-flash"
+            }
+            return cleaned.ifEmpty { "gpt-4o-mini" }
+        }
+
+        fun splitThinking(rawText: String, fallbackThinking: String = ""): Pair<String, String> {
+            val matches = thinkingTagRegex.findAll(rawText).toList()
+            if (matches.isEmpty()) return fallbackThinking.trim() to rawText.trim()
+            val combinedThinking = matches.joinToString("\n\n") { it.groupValues[1].trim() }.trim()
+            val strippedContent = rawText.replace(thinkingTagRegex, "").trim()
+            return (combinedThinking.ifEmpty { fallbackThinking.trim() }) to strippedContent
+        }
+
+        private fun extractReadableApiError(raw: String): String {
+            return runCatching {
+                val obj = JSONObject(raw)
+                val err = obj.optJSONObject("error")
+                err?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: obj.optString("message").takeIf { it.isNotBlank() }
+                    ?: raw.take(240)
+            }.getOrDefault(raw.take(240))
+        }
+    }
 }

@@ -3,8 +3,10 @@ package com.donzyx.ide.features.agent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,11 +26,11 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,7 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,10 +60,6 @@ import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 
-/**
- * Organized live task checklist card showing finished, in-progress (spinning circle),
- * pending, and failed steps for AI generation and Quality Auto-Fix pipelines.
- */
 @Composable
 fun TaskChecklistCard(
     title: String,
@@ -127,67 +128,141 @@ fun TaskChecklistCard(
 }
 
 private sealed interface OutputBlock {
+    data class Thinking(val text: String, val inProgress: Boolean) : OutputBlock
     data class Summary(val text: String) : OutputBlock
     data class CodeCard(val label: String, val code: String, val isFileEdit: Boolean) : OutputBlock
     data class TextBlock(val text: String) : OutputBlock
 }
 
-private fun parseOutputBlocks(raw: String): List<OutputBlock> {
+private fun parseOutputBlocks(raw: String, externalThinking: String = ""): List<OutputBlock> {
     val blocks = mutableListOf<OutputBlock>()
+    var working = raw
+
+    // Handle live streaming unclosed <thinking> or <think> block gracefully
+    val openMatch = Regex("""<(thinking|think)>""", RegexOption.IGNORE_CASE).find(working)
+    if (openMatch != null) {
+        val tagName = openMatch.groupValues[1]
+        val closeRegex = Regex("""</$tagName>""", RegexOption.IGNORE_CASE)
+        if (!closeRegex.containsMatchIn(working.substring(openMatch.range.last + 1))) {
+            val before = working.substring(0, openMatch.range.first).trim()
+            if (before.isNotEmpty()) blocks.add(OutputBlock.TextBlock(before))
+            val partialThink = working.substring(openMatch.range.last + 1).trim()
+            blocks.add(OutputBlock.Thinking(partialThink, inProgress = true))
+            return blocks
+        }
+    }
+
     val tokenRegex = Regex(
-        """<file_edit\s+path="([^"]+)">([\s\S]*?)</file_edit>|<summary>([\s\S]*?)</summary>|```([a-zA-Z0-9_+.-]*)\r?\n([\s\S]*?)```""",
+        """<(?:thinking|think)>([\s\S]*?)</(?:thinking|think)>|<file_edit\s+path=["']([^"']+)["']\s*>([\s\S]*?)</file_edit>|<summary>([\s\S]*?)</summary>|```([a-zA-Z0-9_+.-]*)\r?\n([\s\S]*?)```""",
         RegexOption.IGNORE_CASE
     )
+    var hasInlineThinking = false
     var cursor = 0
-    for (match in tokenRegex.findAll(raw)) {
+    for (match in tokenRegex.findAll(working)) {
         if (match.range.first > cursor) {
-            val plain = raw.substring(cursor, match.range.first).trim()
+            val plain = working.substring(cursor, match.range.first).trim()
             if (plain.isNotEmpty()) blocks.add(OutputBlock.TextBlock(plain))
         }
         when {
             match.groups[1] != null -> {
-                val path = match.groupValues[1].trim()
-                val code = match.groupValues[2]
+                val t = match.groupValues[1].trim()
+                if (t.isNotEmpty()) {
+                    hasInlineThinking = true
+                    blocks.add(OutputBlock.Thinking(t, inProgress = false))
+                }
+            }
+            match.groups[2] != null -> {
+                val path = match.groupValues[2].trim()
+                val code = match.groupValues[3]
                     .replace(Regex("""^\s*```[a-zA-Z0-9_+.-]*\s*\r?\n"""), "")
                     .replace(Regex("""\r?\n\s*```\s*$"""), "")
                     .trim()
                 blocks.add(OutputBlock.CodeCard(path, code, isFileEdit = true))
             }
-            match.groups[3] != null -> {
-                blocks.add(OutputBlock.Summary(match.groupValues[3].trim()))
+            match.groups[4] != null -> {
+                val s = match.groupValues[4].trim()
+                if (s.isNotEmpty()) blocks.add(OutputBlock.Summary(s))
             }
             else -> {
-                val lang = match.groupValues[4].ifBlank { "code" }
-                val code = match.groupValues[5].trim()
+                val lang = match.groupValues[5].ifBlank { "code" }
+                val code = match.groupValues[6].trim()
                 blocks.add(OutputBlock.CodeCard(lang, code, isFileEdit = false))
             }
         }
         cursor = match.range.last + 1
     }
-    if (cursor < raw.length) {
-        val tail = raw.substring(cursor).trim()
+    if (cursor < working.length) {
+        val tail = working.substring(cursor).trim()
         if (tail.isNotEmpty()) blocks.add(OutputBlock.TextBlock(tail))
     }
+
+    if (!hasInlineThinking && externalThinking.isNotBlank()) {
+        blocks.add(0, OutputBlock.Thinking(externalThinking.trim(), inProgress = false))
+    }
+
     return if (blocks.isEmpty() && raw.isNotBlank()) listOf(OutputBlock.TextBlock(raw.trim())) else blocks
 }
 
-/**
- * Clean, organized AI response renderer: formats <summary>, <file_edit>, fenced code blocks,
- * headings, bullet lists, and inline bold text instead of dumping messy raw markdown.
- */
 @Composable
 fun FormattedAiMessage(
     rawContent: String,
     onToast: (String, Boolean) -> Unit,
+    externalThinking: String = "",
     modifier: Modifier = Modifier
 ) {
     val c = DonzyxThemeTokens.colors
     val context = LocalContext.current
-    val blocks = remember(rawContent) { parseOutputBlocks(rawContent) }
+    val blocks = remember(rawContent, externalThinking) { parseOutputBlocks(rawContent, externalThinking) }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { block ->
             when (block) {
+                is OutputBlock.Thinking -> {
+                    var expanded by remember(block.inProgress) { mutableStateOf(block.inProgress) }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.surfaceElevated.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, c.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expanded = !expanded }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                if (block.inProgress) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
+                                } else {
+                                    Icon(Icons.Rounded.Psychology, contentDescription = null, tint = c.info, modifier = Modifier.size(16.dp))
+                                }
+                                Text(
+                                    text = if (block.inProgress) "Deep Thinking..." else "Deep Thinking Process",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (block.inProgress) c.accent else c.textSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expanded) "Collapse" else "Expand",
+                                    tint = c.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            AnimatedVisibility(visible = expanded && block.text.isNotBlank()) {
+                                Text(
+                                    text = block.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.textSecondary,
+                                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 is OutputBlock.Summary -> {
                     Surface(
                         shape = RoundedCornerShape(DonzyxRadii.sm),
@@ -206,7 +281,7 @@ fun FormattedAiMessage(
                     val codeLines = remember(block.code) { block.code.lines() }
                     val lineCount = codeLines.size
                     var expanded by remember(block.label, lineCount) { mutableStateOf(false) }
-                    val shownLines = if (expanded || lineCount <= 40) codeLines else codeLines.take(40)
+                    val shownLines = if (expanded || lineCount <= 45) codeLines else codeLines.take(45)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = Color(0xFF0F172A),
@@ -244,7 +319,7 @@ fun FormattedAiMessage(
                                 ) {
                                     Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = Color(0xFFCBD5E1), modifier = Modifier.size(15.dp))
                                 }
-                                if (lineCount > 40) {
+                                if (lineCount > 45) {
                                     IconButton(
                                         onClick = { expanded = !expanded },
                                         modifier = Modifier.size(28.dp)
@@ -259,7 +334,6 @@ fun FormattedAiMessage(
                                     .horizontalScroll(rememberScrollState())
                                     .padding(vertical = 10.dp, horizontal = 8.dp)
                             ) {
-                                // Line number gutter
                                 Column(
                                     horizontalAlignment = Alignment.End,
                                     modifier = Modifier.padding(end = 10.dp)
@@ -274,7 +348,6 @@ fun FormattedAiMessage(
                                         )
                                     }
                                 }
-                                // Syntax-tinted code body
                                 Column {
                                     shownLines.forEach { line ->
                                         Text(
@@ -286,16 +359,17 @@ fun FormattedAiMessage(
                                     }
                                 }
                             }
-                            if (!expanded && lineCount > 40) {
+                            if (!expanded && lineCount > 45) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(Color(0xFF162033))
+                                        .clickable { expanded = true }
                                         .padding(vertical = 6.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Showing 40 of $lineCount lines — tap expand icon",
+                                        text = "Showing 45 of $lineCount lines — tap to show all",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFF93C5FD)
                                     )
@@ -306,7 +380,7 @@ fun FormattedAiMessage(
                 }
                 is OutputBlock.TextBlock -> {
                     val lines = remember(block.text) { block.text.lines() }
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         lines.forEach { line ->
                             val trimmed = line.trim()
                             when {

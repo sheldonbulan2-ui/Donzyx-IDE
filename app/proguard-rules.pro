@@ -5,7 +5,6 @@
 -keep class com.donzyx.ide.core.data.manifests.** { *; }
 -keep class com.donzyx.ide.core.data.database.** { *; }
 -keep class com.donzyx.ide.engine.ai.pipeline.** { *; }
--keep class com.donzyx.ide.engine.ai.pro.** { *; }
 -keep class com.donzyx.ide.engine.phonecontrol.** { *; }
 -keep class com.donzyx.ide.core.storage.** { *; }
 -keep class io.github.rosemoe.sora.** { *; }

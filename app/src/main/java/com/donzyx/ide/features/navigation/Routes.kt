@@ -38,11 +38,10 @@ object Routes {
     fun cppConsole(projectId: String = "active", file: String = "") =
         "cpp_console/$projectId?file=${java.net.URLEncoder.encode(file, "UTF-8")}"
 
-    // Group D — Terminal, AI Chat, Agent, Diff, Voice & Models
+    // Group D — Terminal, AI Chat, Phone Control, Diff, Voice & Models
     const val TERMINAL = "terminal"
     const val AI_CHAT = "ai_chat"
-    const val SUBSCRIPTION = "subscription"
-    const val AI_AGENT = "ai_agent"
+    const val PHONE_CONTROL = "phone_control"
     const val DIFF_VIEWER = "diff_viewer/{snapshotId}"
     fun diffViewer(snapshotId: String = "latest") = "diff_viewer/$snapshotId"
     const val VOICE_MODE = "voice_mode"

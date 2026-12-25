@@ -297,13 +297,38 @@ class AuthService(
         }
     }
 
-    suspend fun changePassword(currentPassword: String, newPassword: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun sendChangePasswordOtp(): Result<String> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) return@withContext Result.failure(IllegalStateException("No internet connection."))
+        val token = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN).orEmpty().trim()
+        if (token.isBlank()) return@withContext Result.failure(IllegalStateException("You must be signed in to request an OTP."))
+        val req = Request.Builder()
+            .url("${currentBaseUrl()}/api/auth/send-password-otp")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(parseError(resp.code, raw))
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                obj?.optString("message")?.takeIf { it.isNotBlank() } ?: "6-digit OTP sent to your email."
+            }
+        }
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String, otpCode: String): Result<String> = withContext(Dispatchers.IO) {
         if (!isNetworkAvailable()) return@withContext Result.failure(IllegalStateException("No internet connection."))
         val token = keystore.getString(KeystoreManager.KEY_SESSION_TOKEN).orEmpty().trim()
         if (token.isBlank()) return@withContext Result.failure(IllegalStateException("You must be signed in to change your password."))
+        val cleanOtp = otpCode.filter(Char::isDigit).trim()
+        if (cleanOtp.length != 6) {
+            return@withContext Result.failure(IllegalStateException("Enter the 6-digit OTP code sent to your email."))
+        }
         val body = JSONObject()
             .put("current_password", currentPassword)
             .put("new_password", newPassword)
+            .put("otp_code", cleanOtp)
         val req = Request.Builder()
             .url("${currentBaseUrl()}/api/auth/change-password")
             .header("Content-Type", "application/json")

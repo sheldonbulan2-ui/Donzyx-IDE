@@ -152,12 +152,16 @@ export async function sendOtpEmail(toEmail, code, purpose) {
   const heading =
     purpose === "recovery"
       ? "Reset your password"
+      : purpose === "change_password"
+      ? "Confirm password change"
       : purpose === "email"
       ? "Sign in verification code"
       : "Verify your account";
   const subject =
     purpose === "recovery"
       ? "Donzyx IDE Password Reset Code"
+      : purpose === "change_password"
+      ? "Donzyx IDE Password Change Verification Code"
       : "Your Donzyx IDE Verification Code";
 
   const html = `<!DOCTYPE html>

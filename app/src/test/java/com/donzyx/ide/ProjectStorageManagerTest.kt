@@ -2,7 +2,6 @@ package com.donzyx.ide
 
 import com.donzyx.ide.core.security.PathSandbox
 import com.donzyx.ide.core.storage.ProjectStorageManager
-import com.donzyx.ide.engine.ai.pro.ProjectTypeDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,11 +38,11 @@ class ProjectStorageManagerTest {
         val fakeRoot = Files.createTempDirectory("dz-proj-crud").toFile()
         try {
             val mgr = ProjectStorageManager(fakeRoot)
-            val webDir = mgr.createProjectFolder(null, "My Web Site", ProjectTypeDetector.ProjectTarget.WEB_STATIC)
+            val webDir = mgr.createProjectFolder(null, "My Web Site", ProjectStorageManager.ProjectTarget.WEB_STATIC)
             assertTrue(File(webDir, "index.html").exists())
             assertTrue(File(webDir, "assets").isDirectory)
 
-            val appDir = mgr.createProjectFolder(null, "MyAndroidApp", ProjectTypeDetector.ProjectTarget.ANDROID_APP)
+            val appDir = mgr.createProjectFolder(null, "MyAndroidApp", ProjectStorageManager.ProjectTarget.ANDROID_APP)
             assertTrue(File(appDir, "app/src/main/AndroidManifest.xml").exists())
             assertTrue(File(appDir, "app/src/main/java/com/donzyx/app/MainActivity.java").exists())
 
@@ -74,7 +73,7 @@ class ProjectStorageManagerTest {
         val fakeRoot = Files.createTempDirectory("dz-sandbox").toFile()
         try {
             val mgr = ProjectStorageManager(fakeRoot)
-            mgr.createProjectFolder(null, "SafeProj", ProjectTypeDetector.ProjectTarget.WEB_STATIC)
+            mgr.createProjectFolder(null, "SafeProj", ProjectStorageManager.ProjectTarget.WEB_STATIC)
             mgr.getProjectFile("SafeProj", "../../etc/passwd")
         } finally {
             fakeRoot.deleteRecursively()

@@ -250,7 +250,22 @@ export default async function handler(req, res) {
       return sendJson(res, 200, { user: userPayload(userRes.rows[0]), quota });
     }
 
-    // 9b. Change Password (requires authenticated session JWT)
+    // 9a. Send 6-Digit Email OTP for Change Password (requires authenticated session JWT)
+    if (req.method === "POST" && action === "send-password-otp") {
+      const token = extractBearer(req);
+      const claims = verifyJwt(token);
+      if (!claims?.sub) return sendJson(res, 401, { error: "Session expired. Please sign in again." });
+      const userRes = await pool.query("SELECT id, email FROM users WHERE id = $1", [claims.sub]);
+      if (userRes.rows.length === 0) return sendJson(res, 404, { error: "User not found." });
+      const user = userRes.rows[0];
+      await issueOtp(pool, normalizeEmail(user.email), "change_password");
+      return sendJson(res, 200, {
+        ok: true,
+        message: `6-digit verification code sent to ${user.email}.`,
+      });
+    }
+
+    // 9b. Change Password (requires authenticated session JWT + valid 6-digit Email OTP)
     if (req.method === "POST" && action === "change-password") {
       const token = extractBearer(req);
       const claims = verifyJwt(token);
@@ -258,8 +273,12 @@ export default async function handler(req, res) {
       const body = await readBody(req);
       const currentPassword = String(body.current_password || "");
       const newPassword = String(body.new_password || "");
+      const otpCode = String(body.otp_code || "").replace(/\D/g, "").trim();
       if (newPassword.length < 8) {
         return sendJson(res, 400, { error: "New password must be at least 8 characters." });
+      }
+      if (otpCode.length !== 6) {
+        return sendJson(res, 400, { error: "Tap 'Send OTP' and enter the 6-digit code sent to your email." });
       }
       const userRes = await pool.query("SELECT * FROM users WHERE id = $1", [claims.sub]);
       if (userRes.rows.length === 0) return sendJson(res, 404, { error: "User not found." });
@@ -272,6 +291,18 @@ export default async function handler(req, res) {
           return sendJson(res, 401, { error: "Current password is incorrect." });
         }
       }
+      const cleanEmail = normalizeEmail(user.email);
+      const otpRes = await pool.query(
+        `SELECT id FROM otp_codes
+         WHERE email = $1 AND purpose = 'change_password' AND code = $2 AND used = FALSE AND expires_at > NOW()
+         ORDER BY created_at DESC LIMIT 1`,
+        [cleanEmail, otpCode]
+      );
+      if (otpRes.rows.length === 0) {
+        return sendJson(res, 400, { error: "Invalid or expired 6-digit OTP code. Tap 'Send OTP' to get a fresh code." });
+      }
+      await pool.query("UPDATE otp_codes SET used = TRUE WHERE id = $1", [otpRes.rows[0].id]);
+
       const pwHash = hashPassword(newPassword);
       await pool.query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [pwHash, claims.sub]);
       const fullToken = signJwt({ sub: user.id, email: user.email, name: user.display_name, scope: "user" });

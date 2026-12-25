@@ -44,12 +44,8 @@ data class TerminalTab(
  * Termux-style real interactive process executor running commands inside a verified
  * PRoot Linux RootFS (auto-detected) or Android /system/bin/sh when RootFS is absent.
  *
- * Features:
- * - Persistent working directory across commands (`cd` actually persists via sentinel)
- * - Live stdin forwarding (`sendInput`) for interactive scripts (e.g., Python `input()`)
- * - Per-tab command history (arrow ↑/↓ support)
- * - Auto-detection of verified distro (`findVerifiedDistroId`) so Python/GCC/Node/PHP always find PRoot
- * - ANSI escape stripping, Ctrl+C (SIGKILL), Phantom Process Killer (137) detection
+ * Isolates terminal tabs, scrollback, working directory, history, and running background
+ * processes PER PROJECT via [bindProject], so each project has its own separate terminal!
  */
 class PtySessionManager(
     private val defaultWorkingDir: File,
@@ -63,53 +59,115 @@ class PtySessionManager(
     private val activeProcesses = ConcurrentHashMap<String, Process>()
     private val activeWriters = ConcurrentHashMap<String, BufferedWriter>()
 
+    private val projectTabsMap = ConcurrentHashMap<String, List<TerminalTab>>()
+    private val projectActiveTabMap = ConcurrentHashMap<String, String>()
+    private val projectRootDirMap = ConcurrentHashMap<String, File>()
+
+    @Volatile
+    private var currentProjectKey: String = "global"
+
     @Volatile
     var activeDistroId: String = "ubuntu-24.04"
 
-    private val initialTabs = listOf(
-        createTab("bash", "bash", defaultWorkingDir.absolutePath),
-        createTab("python", "Python", defaultWorkingDir.absolutePath),
-        createTab("cpp", "C++", defaultWorkingDir.absolutePath),
-        createTab("web", "Web/PHP", defaultWorkingDir.absolutePath),
-        createTab("errors", "Logs", defaultWorkingDir.absolutePath)
-    )
+    private val _activeProjectId = MutableStateFlow("global")
+    val activeProjectKeyFlow: StateFlow<String> = _activeProjectId.asStateFlow()
 
-    private val _tabs = MutableStateFlow(initialTabs)
+    private val _tabs = MutableStateFlow(createDefaultTabSet(defaultWorkingDir))
     val tabs: StateFlow<List<TerminalTab>> = _tabs.asStateFlow()
 
     private val _activeTabId = MutableStateFlow("bash")
     val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
 
+    init {
+        projectTabsMap["global"] = _tabs.value
+        projectActiveTabMap["global"] = "bash"
+        projectRootDirMap["global"] = defaultWorkingDir
+    }
+
+    private fun procKey(projectKey: String, tabId: String): String = "$projectKey::$tabId"
+
+    private fun createDefaultTabSet(rootDir: File): List<TerminalTab> {
+        val dirPath = rootDir.absolutePath
+        return listOf(
+            createTab("bash", "bash", dirPath),
+            createTab("python", "Python", dirPath),
+            createTab("cpp", "C++", dirPath),
+            createTab("web", "Web/PHP", dirPath),
+            createTab("errors", "Logs", dirPath)
+        )
+    }
+
+    /**
+     * Switches the active terminal workspace to [projectId], creating an isolated set of
+     * terminal tabs rooted at [projectDir] on first visit and preserving previous projects'
+     * scrollback, working directories, and running processes in memory.
+     */
+    @Synchronized
+    fun bindProject(projectId: String?, projectDir: File?) {
+        val nextKey = projectId?.takeIf { it.isNotBlank() } ?: "global"
+        val resolvedDir = projectDir?.takeIf { it.exists() && it.isDirectory }
+            ?: projectDir?.apply { runCatching { mkdirs() } }?.takeIf { it.exists() && it.isDirectory }
+            ?: defaultWorkingDir
+
+        // Persist current project state before switching
+        projectTabsMap[currentProjectKey] = _tabs.value
+        projectActiveTabMap[currentProjectKey] = _activeTabId.value
+
+        projectRootDirMap[nextKey] = resolvedDir
+        val nextTabs = projectTabsMap.getOrPut(nextKey) {
+            createDefaultTabSet(resolvedDir)
+        }
+        val nextActiveTab = projectActiveTabMap.getOrPut(nextKey) {
+            nextTabs.firstOrNull()?.id ?: "bash"
+        }
+
+        currentProjectKey = nextKey
+        _activeProjectId.value = nextKey
+        _tabs.value = nextTabs
+        _activeTabId.value = if (nextTabs.any { it.id == nextActiveTab }) nextActiveTab else nextTabs.first().id
+    }
+
     fun resolvedDistroId(): String? =
         prootRuntime?.takeIf { it.isProotBinaryReady() }?.findVerifiedDistroId(activeDistroId)
 
+    @Synchronized
     fun selectTab(tabId: String) {
         _activeTabId.value = tabId
+        projectActiveTabMap[currentProjectKey] = tabId
     }
 
+    @Synchronized
     fun addTab(title: String = "sh-${_tabs.value.size + 1}") {
-        val tab = createTab(UUID.randomUUID().toString().take(8), title, defaultWorkingDir.absolutePath)
-        _tabs.value = _tabs.value + tab
+        val rootDir = projectRootDirMap[currentProjectKey] ?: defaultWorkingDir
+        val tab = createTab(UUID.randomUUID().toString().take(8), title, rootDir.absolutePath)
+        val updated = _tabs.value + tab
+        _tabs.value = updated
         _activeTabId.value = tab.id
+        projectTabsMap[currentProjectKey] = updated
+        projectActiveTabMap[currentProjectKey] = tab.id
     }
 
+    @Synchronized
     fun closeTab(tabId: String) {
         if (_tabs.value.size <= 1) return
         cancelRunning(tabId)
         val remaining = _tabs.value.filterNot { it.id == tabId }
         _tabs.value = remaining
+        projectTabsMap[currentProjectKey] = remaining
         if (_activeTabId.value == tabId) {
-            _activeTabId.value = remaining.first().id
+            val nextId = remaining.first().id
+            _activeTabId.value = nextId
+            projectActiveTabMap[currentProjectKey] = nextId
         }
     }
 
     fun clearTab(tabId: String) {
-        updateTab(tabId) { it.copy(lines = emptyList(), phantomKilled = false) }
+        updateTabForProject(currentProjectKey, tabId) { it.copy(lines = emptyList(), phantomKilled = false) }
     }
 
     fun setTabWorkingDir(tabId: String, dir: File) {
         if (!dir.exists() || !dir.isDirectory) return
-        updateTab(tabId) {
+        updateTabForProject(currentProjectKey, tabId) {
             it.copy(
                 workingDir = dir.absolutePath,
                 displayPath = formatDisplayPath(dir)
@@ -118,21 +176,24 @@ class PtySessionManager(
     }
 
     fun cancelRunning(tabId: String) {
-        activeWriters.remove(tabId)?.let { runCatching { it.close() } }
-        activeProcesses.remove(tabId)?.let { proc ->
+        val pKey = currentProjectKey
+        val key = procKey(pKey, tabId)
+        activeWriters.remove(key)?.let { runCatching { it.close() } }
+        activeProcesses.remove(key)?.let { proc ->
             runCatching { proc.destroyForcibly() }
-            appendLine(tabId, "^C (terminated)", TerminalLineKind.WARNING)
-            updateTab(tabId) { it.copy(running = false) }
+            appendLineForProject(pKey, tabId, "^C (terminated)", TerminalLineKind.WARNING)
+            updateTabForProject(pKey, tabId) { it.copy(running = false, runningStatusLabel = "") }
         }
     }
 
     suspend fun sendInput(tabId: String, text: String): Boolean = withContext(Dispatchers.IO) {
-        val writer = activeWriters[tabId] ?: return@withContext false
+        val pKey = currentProjectKey
+        val writer = activeWriters[procKey(pKey, tabId)] ?: return@withContext false
         runCatching {
             writer.write(text)
             writer.newLine()
             writer.flush()
-            appendLine(tabId, text, TerminalLineKind.OUTPUT)
+            appendLineForProject(pKey, tabId, text, TerminalLineKind.OUTPUT)
             true
         }.getOrElse {
             false
@@ -140,7 +201,11 @@ class PtySessionManager(
     }
 
     fun appendLine(tabId: String, text: String, kind: TerminalLineKind) {
-        updateTab(tabId) { tab ->
+        appendLineForProject(currentProjectKey, tabId, text, kind)
+    }
+
+    private fun appendLineForProject(projectKey: String, tabId: String, text: String, kind: TerminalLineKind) {
+        updateTabForProject(projectKey, tabId) { tab ->
             val next = (tab.lines + TerminalLine(text = stripAnsi(text), kind = kind)).takeLast(maxLines)
             tab.copy(lines = next)
         }
@@ -151,39 +216,54 @@ class PtySessionManager(
         rawCommand: String,
         overrideDir: File? = null
     ): Int = withContext(Dispatchers.IO) {
+        val pKey = currentProjectKey
+        val pProcKey = procKey(pKey, tabId)
         val command = rawCommand.trim()
         if (command.isEmpty()) return@withContext 0
 
-        // Record history
-        updateTab(tabId) { tab ->
+        updateTabForProject(pKey, tabId) { tab ->
             val nextHist = if (tab.history.lastOrNull() == command) tab.history
             else (tab.history + command).takeLast(maxHistory)
             tab.copy(history = nextHist)
         }
 
         if (command == "clear" || command == "cls") {
-            clearTab(tabId)
+            updateTabForProject(pKey, tabId) { it.copy(lines = emptyList(), phantomKilled = false) }
             return@withContext 0
         }
 
-        // If a process is already running in this tab (e.g. Python input()), forward as stdin!
-        if (activeWriters.containsKey(tabId)) {
-            sendInput(tabId, rawCommand)
+        // If a process is already running in this project's tab (e.g. Python input()), forward as stdin!
+        if (activeWriters.containsKey(pProcKey)) {
+            val writer = activeWriters[pProcKey]
+            if (writer != null) {
+                runCatching {
+                    writer.write(rawCommand)
+                    writer.newLine()
+                    writer.flush()
+                    appendLineForProject(pKey, tabId, rawCommand, TerminalLineKind.OUTPUT)
+                }
+            }
             return@withContext 0
         }
 
-        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return@withContext -1
-        val hostCwd = (overrideDir ?: File(tab.workingDir)).let { if (it.exists() && it.isDirectory) it else defaultWorkingDir }
+        val tabsSnapshot = projectTabsMap[pKey] ?: _tabs.value
+        val tab = tabsSnapshot.firstOrNull { it.id == tabId } ?: return@withContext -1
+        val fallbackRoot = projectRootDirMap[pKey] ?: defaultWorkingDir
+        val hostCwd = (overrideDir ?: File(tab.workingDir)).let {
+            if (it.exists() && it.isDirectory) it else fallbackRoot
+        }
         val verifiedDistro = resolvedDistroId()
         val usePRoot = verifiedDistro != null
 
         if (overrideDir != null && overrideDir.exists() && overrideDir.isDirectory) {
-            updateTab(tabId) { it.copy(workingDir = overrideDir.absolutePath, displayPath = formatDisplayPath(overrideDir)) }
+            updateTabForProject(pKey, tabId) {
+                it.copy(workingDir = overrideDir.absolutePath, displayPath = formatDisplayPath(overrideDir))
+            }
         }
 
-        appendLine(tabId, "$ $command", TerminalLineKind.PROMPT)
+        appendLineForProject(pKey, tabId, "$ $command", TerminalLineKind.PROMPT)
         val statusLabel = detectStatusLabel(command)
-        updateTab(tabId) {
+        updateTabForProject(pKey, tabId) {
             it.copy(
                 running = true,
                 runningStatusLabel = statusLabel,
@@ -209,16 +289,14 @@ class PtySessionManager(
                 ProcessBuilder("/system/bin/sh", "-c", wrappedCmd)
                     .directory(hostCwd)
                     .redirectErrorStream(true).apply {
-                        environment()["HOME"] = defaultWorkingDir.absolutePath
+                        environment()["HOME"] = fallbackRoot.absolutePath
                         environment()["TERM"] = "xterm-256color"
                     }
             }
             val process = pb.start()
-            activeProcesses[tabId] = process
-            activeWriters[tabId] = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
+            activeProcesses[pProcKey] = process
+            activeWriters[pProcKey] = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
 
-            // Real streaming reader: emits complete lines immediately AND flushes partial prompts
-            // (e.g. Python `input("Name: ")` or C++ `cout << "Enter x: ";`) without blocking on newline!
             val reader = process.inputStream.bufferedReader(Charsets.UTF_8)
             val chunk = CharArray(1024)
             val lineBuf = StringBuilder()
@@ -229,12 +307,12 @@ class PtySessionManager(
                 if (markerIdx >= 0) {
                     val before = clean.substring(0, markerIdx)
                     if (before.isNotEmpty()) {
-                        appendLine(tabId, before, classifyLine(before))
+                        appendLineForProject(pKey, tabId, before, classifyLine(before))
                     }
                     val reported = clean.substring(markerIdx + pwdMarker.length).trim()
                     val updatedHost = if (usePRoot) guestToHostDir(reported) else File(reported)
                     if (updatedHost != null && updatedHost.exists() && updatedHost.isDirectory) {
-                        updateTab(tabId) {
+                        updateTabForProject(pKey, tabId) {
                             it.copy(
                                 workingDir = updatedHost.absolutePath,
                                 displayPath = formatDisplayPath(updatedHost)
@@ -242,7 +320,7 @@ class PtySessionManager(
                         }
                     }
                 } else if (!isPartial || clean.isNotEmpty()) {
-                    appendLine(tabId, clean, classifyLine(clean))
+                    appendLineForProject(pKey, tabId, clean, classifyLine(clean))
                 }
             }
 
@@ -259,7 +337,6 @@ class PtySessionManager(
                         lineBuf.append(ch)
                     }
                 }
-                // If stream is idle with a partial prompt (no trailing \n), flush immediately so user sees it
                 if (lineBuf.isNotEmpty() && !reader.ready() && !lineBuf.contains(pwdMarker)) {
                     flushLine(lineBuf.toString(), isPartial = true)
                     lineBuf.setLength(0)
@@ -270,12 +347,12 @@ class PtySessionManager(
             }
             process.waitFor()
         } catch (e: Exception) {
-            appendLine(tabId, "Shell error: ${e.message}", TerminalLineKind.ERROR)
+            appendLineForProject(pKey, tabId, "Shell error: ${e.message}", TerminalLineKind.ERROR)
             DonzyxLogger.error("TERM", "Command failed: $command", e)
             -1
         } finally {
-            activeWriters.remove(tabId)?.let { runCatching { it.close() } }
-            activeProcesses.remove(tabId)
+            activeWriters.remove(pProcKey)?.let { runCatching { it.close() } }
+            activeProcesses.remove(pProcKey)
         }
 
         val isCompile = isCompileCommand(command)
@@ -283,15 +360,16 @@ class PtySessionManager(
         if (exitCode == 0) {
             when {
                 isCompile && isRun -> {
-                    appendLine(tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
-                    appendLine(tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
+                    appendLineForProject(pKey, tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
+                    appendLineForProject(pKey, tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
                 }
-                isCompile -> appendLine(tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
-                isRun -> appendLine(tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
+                isCompile -> appendLineForProject(pKey, tabId, "Compilation successful.", TerminalLineKind.SUCCESS)
+                isRun -> appendLineForProject(pKey, tabId, "Program executed successfully.", TerminalLineKind.SUCCESS)
             }
         } else if (exitCode == 127) {
             if (!usePRoot) {
-                appendLine(
+                appendLineForProject(
+                    pKey,
                     tabId,
                     "Tip: Linux RootFS is not installed yet. Go to Setup > Linux Environment to install Ubuntu/Debian/Alpine for python3, gcc/g++, cmake, node, php & git.",
                     TerminalLineKind.WARNING
@@ -317,24 +395,25 @@ class PtySessionManager(
                     else -> null
                 }
                 if (fixCmd != null) {
-                    appendLine(tabId, "Tip: Missing toolchain. Run inside this terminal: $fixCmd", TerminalLineKind.WARNING)
+                    appendLineForProject(pKey, tabId, "Tip: Missing toolchain. Run inside this terminal: $fixCmd", TerminalLineKind.WARNING)
                 }
             }
         } else if (exitCode == 137) {
-            appendLine(
+            appendLineForProject(
+                pKey,
                 tabId,
                 "Process killed (exit 137 / SIGKILL). On Android 12+, disable Phantom Process Killer or close background apps.",
                 TerminalLineKind.ERROR
             )
         } else if (exitCode != -1) {
             if (isCompile) {
-                appendLine(tabId, "Compilation / execution failed (exit $exitCode).", TerminalLineKind.ERROR)
+                appendLineForProject(pKey, tabId, "Compilation / execution failed (exit $exitCode).", TerminalLineKind.ERROR)
             } else if (isRun) {
-                appendLine(tabId, "Program exited with error (exit $exitCode).", TerminalLineKind.ERROR)
+                appendLineForProject(pKey, tabId, "Program exited with error (exit $exitCode).", TerminalLineKind.ERROR)
             }
         }
 
-        updateTab(tabId) {
+        updateTabForProject(pKey, tabId) {
             it.copy(
                 running = false,
                 runningStatusLabel = "",
@@ -364,13 +443,14 @@ class PtySessionManager(
 
     private fun isRunCommand(cmd: String): Boolean {
         val l = cmd.lowercase()
-        return l.contains("python3 ") || l.contains("python ") || l.contains("./build/") || l.contains("./main") || l.contains("./app") || l.contains("node ")
+        return l.contains("python3 ") || l.contains("python ") || l.contains("./build/") || l.contains("./main") || l.contains("./app") || l.contains("node ") || l.contains("/tmp/donzyx_cpp_out/")
     }
 
     private fun detectStatusLabel(cmd: String): String {
         val l = cmd.lowercase()
         return when {
             l.contains("apt-get") || l.contains("apk add") -> "Installing packages..."
+            l.contains("gradlew") || l.contains("apksigner") || l.contains("aapt") -> "Building & signing APK..."
             l.contains("g++") || l.contains("gcc") || l.contains("clang++") || l.contains("cmake") -> "Compiling C/C++..."
             l.contains("python3") || l.contains("python ") -> "Running Python..."
             l.contains("node ") || l.contains("php ") -> "Running script..."
@@ -423,35 +503,43 @@ class PtySessionManager(
             line.contains("No such file or directory", true) -> TerminalLineKind.ERROR
         line.contains("warning:", true) || line.contains("warn", true) -> TerminalLineKind.WARNING
         line.contains("[SUCCESS]", true) || line.contains("Compilation successful", true) ||
-            line.contains("Program executed successfully", true) -> TerminalLineKind.SUCCESS
+            line.contains("Program executed successfully", true) || line.contains("APK_READY:", true) -> TerminalLineKind.SUCCESS
         else -> TerminalLineKind.OUTPUT
     }
 
     private fun createTab(id: String, title: String, dir: String): TerminalTab {
         val verified = resolvedDistroId()
+        val f = File(dir)
+        val disp = formatDisplayPath(f)
         return TerminalTab(
             id = id,
             title = title,
             workingDir = dir,
-            displayPath = formatDisplayPath(File(dir)),
+            displayPath = disp,
             usingPRoot = verified != null,
             distroName = verified ?: "android-sh",
             lines = listOf(
                 TerminalLine(
-                    text = if (verified != null) "Donzyx Termux Shell • PRoot Linux ($verified) ready"
-                    else "Donzyx Shell • Android /system/bin/sh (install Linux RootFS for python3/g++/node/php)",
+                    text = if (verified != null) "Donzyx Termux Shell • PRoot Linux ($verified) • $disp"
+                    else "Donzyx Shell • Android /system/bin/sh • $disp",
                     kind = if (verified != null) TerminalLineKind.SUCCESS else TerminalLineKind.WARNING
                 ),
                 TerminalLine(
-                    text = "Tip: `cd` persists across commands • Type `help` or use soft keys below.",
+                    text = "Isolated per-project terminal • `cd` persists across commands.",
                     kind = TerminalLineKind.INFO
                 )
             )
         )
     }
 
-    private fun updateTab(tabId: String, transform: (TerminalTab) -> TerminalTab) {
-        _tabs.value = _tabs.value.map { if (it.id == tabId) transform(it) else it }
+    @Synchronized
+    private fun updateTabForProject(projectKey: String, tabId: String, transform: (TerminalTab) -> TerminalTab) {
+        val existing = projectTabsMap[projectKey] ?: if (projectKey == currentProjectKey) _tabs.value else return
+        val updated = existing.map { if (it.id == tabId) transform(it) else it }
+        projectTabsMap[projectKey] = updated
+        if (projectKey == currentProjectKey) {
+            _tabs.value = updated
+        }
     }
 
     fun stripAnsi(text: String): String = ansiRegex.replace(text, "")

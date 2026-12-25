@@ -69,7 +69,6 @@ import com.donzyx.ide.core.data.database.ProjectEntity
 import com.donzyx.ide.core.platform.LocalActivityBridge
 import com.donzyx.ide.core.security.PathSandbox
 import com.donzyx.ide.core.storage.ProjectStorageManager
-import com.donzyx.ide.engine.ai.pro.ProjectTypeDetector
 import com.donzyx.ide.core.ui.components.ButtonVariant
 import com.donzyx.ide.core.ui.components.DonzyxBadge
 import com.donzyx.ide.core.ui.components.DonzyxButton
@@ -90,8 +89,6 @@ import com.donzyx.ide.engine.builders.WebScaffoldConfig
 import com.donzyx.ide.engine.explorer.FileWorkspaceManager
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
-import com.donzyx.ide.features.pro.ProModeLockedSheet
-import com.donzyx.ide.features.pro.ProScaffoldSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,8 +104,6 @@ fun ChooseProjectTypeScreen(
     val container = LocalAppContainer.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val proUnlocked by container.proUnlockedFlow.collectAsState()
-    val proEnabled by container.proEnabledFlow.collectAsState()
     var projectName by remember { mutableStateOf("my-donzyx-app") }
     var buildPrompt by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -177,13 +172,10 @@ fun ChooseProjectTypeScreen(
                             color = c.textPrimary
                         )
                         Text(
-                            text = "This project gets its own separate chat history and auto-generates files inside its folder.",
+                            text = "This project gets its own separate chat history, separate terminal, and auto-generates files inside its folder.",
                             style = MaterialTheme.typography.labelSmall,
                             color = c.textSecondary
                         )
-                    }
-                    if (proUnlocked && proEnabled) {
-                        DonzyxBadge("PRO ON", color = c.accent)
                     }
                 }
             }
@@ -662,8 +654,13 @@ fun ProjectsHubScreen(
                 val knownPaths = allProjects.map { it.rootPath }.toSet()
                 for (dir in diskDirs) {
                     if (dir.absolutePath !in knownPaths) {
-                        val target = ProjectTypeDetector.detect(dir)
-                        val stack = if (target == ProjectTypeDetector.ProjectTarget.ANDROID_APP) "APK" else "WEB"
+                        val target = ProjectStorageManager.detectProjectTarget(dir)
+                        val stack = when (target) {
+                            ProjectStorageManager.ProjectTarget.ANDROID_APP -> "APK"
+                            ProjectStorageManager.ProjectTarget.PYTHON -> "PYTHON"
+                            ProjectStorageManager.ProjectTarget.CPP -> "CPP"
+                            else -> "WEB"
+                        }
                         val entry = when {
                             File(dir, "index.php").exists() -> "index.php"
                             File(dir, "index.html").exists() -> "index.html"

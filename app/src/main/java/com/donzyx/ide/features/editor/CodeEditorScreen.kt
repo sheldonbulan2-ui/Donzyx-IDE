@@ -15,18 +15,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -42,7 +48,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,8 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.donzyx.ide.LocalAppContainer
@@ -78,8 +83,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Multi-stack code editor powered by Sora Editor (io.github.Rosemoe.sora-editor:editor)
- * matching References (15) Web, (16) Python, and (17) C++.
+ * Multi-file tabbed code editor powered by Sora Editor and backed by EditorSessionManager.
+ * Supports opening multiple files simultaneously, preserving unsaved buffers across tab
+ * switches and screen navigation, quick-open `+` file picker, Save, and Save All.
  */
 @Composable
 fun CodeEditorScreen(
@@ -93,7 +99,7 @@ fun CodeEditorScreen(
 ) {
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
-    val context = LocalContext.current
+    val sessionMgr = container.editorSessionManager
     val scope = rememberCoroutineScope()
 
     val settings by container.settingsStore.settings.collectAsState(
@@ -105,68 +111,143 @@ fun CodeEditorScreen(
             ?: allProjects.firstOrNull { it.id == settings.activeProjectId }
             ?: allProjects.firstOrNull()
     }
-    val rootDir = remember(project) { project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir }
+    val sessionKey = remember(project, projectId) { project?.id ?: projectId }
+    val rootDir = remember(project) {
+        project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir
+    }
 
-    val openTabs = remember { mutableStateListOf<String>() }
-    var activeTab by remember { mutableStateOf("") }
-    var dirty by remember { mutableStateOf(false) }
+    var sessionState by remember(sessionKey) { mutableStateOf(sessionMgr.getSession(sessionKey)) }
+    val openTabs = sessionState.openTabs
+    val activeTab = sessionState.activeTab
+    val dirtyTabs = sessionState.dirtyTabs
+    val isCurrentDirty = activeTab in dirtyTabs
+
     var showFindDialog by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
     var showAiCard by remember { mutableStateOf(false) }
+    var showQuickFilePicker by remember { mutableStateOf(false) }
+    var quickFileFilter by remember { mutableStateOf("") }
+    var availableFiles by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val editorRef = remember { mutableStateOf<CodeEditor?>(null) }
+    val suppressChangeFlag = remember { mutableStateOf(false) }
+    val activeTabRef = remember { mutableStateOf("") }
+    activeTabRef.value = activeTab
 
-    // Seed initial tab
-    LaunchedEffect(project, initialFile) {
-        val targetRel = initialFile.ifBlank { project?.entryFile.orEmpty() }
-        if (targetRel.isNotBlank() && targetRel !in openTabs) {
-            openTabs.add(targetRel)
+    // Open initial file or first discovered project file into the multi-tab session
+    LaunchedEffect(sessionKey, initialFile, rootDir) {
+        val updated = withContext(Dispatchers.IO) {
+            val targetRel = initialFile.ifBlank {
+                val existing = sessionMgr.getSession(sessionKey)
+                when {
+                    existing.activeTab.isNotBlank() -> existing.activeTab
+                    !project?.entryFile.isNullOrBlank() -> project!!.entryFile
+                    else -> sessionMgr.listProjectFiles(rootDir, maxCount = 10).firstOrNull().orEmpty()
+                }
+            }
+            if (targetRel.isNotBlank()) {
+                sessionMgr.openFile(sessionKey, rootDir, targetRel)
+            } else {
+                sessionMgr.getSession(sessionKey)
+            }
         }
-        if (activeTab.isEmpty() && openTabs.isNotEmpty()) {
-            activeTab = openTabs.first()
-        }
+        sessionState = updated
     }
 
-    // Load file + apply matching syntax highlighter into Sora Editor on tab switch
-    LaunchedEffect(activeTab, rootDir) {
+    // Load active tab buffer (preserving unsaved edits, or reloading clean files updated by AI)
+    LaunchedEffect(activeTab, sessionKey, rootDir, editorRef.value) {
         val editor = editorRef.value ?: return@LaunchedEffect
-        if (activeTab.isBlank()) return@LaunchedEffect
-        val text = withContext(Dispatchers.IO) {
-            runCatching {
-                val f = PathSandbox.resolveSafe(rootDir, activeTab)
-                if (f.exists() && f.isFile) f.readText(Charsets.UTF_8) else ""
-            }.getOrDefault("")
+        if (activeTab.isBlank()) {
+            suppressChangeFlag.value = true
+            editor.setText("")
+            suppressChangeFlag.value = false
+            return@LaunchedEffect
         }
+        val text = withContext(Dispatchers.IO) {
+            sessionMgr.reloadFromDiskIfClean(sessionKey, rootDir, activeTab)
+        }
+        suppressChangeFlag.value = true
         editor.setEditorLanguage(DonzyxSyntaxLanguage(activeTab.substringAfterLast('.', "")))
-        editor.setText(text)
-        dirty = false
+        if (editor.text.toString() != text) {
+            editor.setText(text)
+        }
+        suppressChangeFlag.value = false
+        sessionState = sessionMgr.getSession(sessionKey)
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(sessionKey) {
         onDispose {
+            val ed = editorRef.value
+            val currentPath = activeTabRef.value
+            if (ed != null && currentPath.isNotBlank()) {
+                val currentText = ed.text.toString()
+                val prevState = sessionMgr.getSession(sessionKey)
+                if (currentPath in prevState.dirtyTabs) {
+                    sessionMgr.updateBuffer(sessionKey, currentPath, currentText, markDirty = true)
+                }
+            }
             editorRef.value?.release()
             editorRef.value = null
         }
     }
 
-    fun saveCurrent() {
+    fun switchOrOpenTab(targetPath: String) {
+        val cleanTarget = targetPath.trim().replace('\\', '/').trimStart('/')
+        if (cleanTarget.isBlank() || cleanTarget == activeTab) return
+        val currentEditorText = editorRef.value?.text?.toString()
+        val prevTab = activeTab
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                sessionMgr.switchTab(
+                    projectId = sessionKey,
+                    rootDir = rootDir,
+                    targetPath = cleanTarget,
+                    previousTab = prevTab,
+                    previousEditorText = currentEditorText
+                )
+            }
+            sessionState = updated
+        }
+    }
+
+    fun saveCurrent(onAfterSave: (() -> Unit)? = null) {
         val editor = editorRef.value ?: return
         if (activeTab.isBlank()) return
+        val tabToSave = activeTab
         val content = editor.text.toString()
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    val f = PathSandbox.resolveSafe(rootDir, activeTab)
+                    val f = PathSandbox.resolveSafe(rootDir, tabToSave)
                     f.parentFile?.mkdirs()
                     f.writeText(content, Charsets.UTF_8)
                 }
             }
             if (res.isSuccess) {
-                dirty = false
-                onToast("Saved $activeTab", false)
+                sessionState = sessionMgr.markSaved(sessionKey, tabToSave, content)
+                onToast("Saved $tabToSave", false)
+                onAfterSave?.invoke()
             } else {
                 onToast("Save failed: ${res.exceptionOrNull()?.message}", true)
+            }
+        }
+    }
+
+    fun saveAllTabs() {
+        val editor = editorRef.value
+        if (editor != null && activeTab.isNotBlank() && isCurrentDirty) {
+            sessionMgr.updateBuffer(sessionKey, activeTab, editor.text.toString(), markDirty = true)
+        }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                sessionMgr.saveAllDirty(sessionKey, rootDir)
+            }
+            res.onSuccess { count ->
+                sessionState = sessionMgr.getSession(sessionKey)
+                onToast("Saved $count modified file(s)", false)
+            }.onFailure { err ->
+                onToast("Save All failed: ${err.message}", true)
             }
         }
     }
@@ -192,8 +273,8 @@ fun CodeEditorScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = (activeTab.substringAfterLast('/').ifEmpty { "No File Open" }) + if (dirty) " •" else "",
-            subtitle = "${project?.name ?: "Workspace"}  [$badgeLabel]",
+            title = (activeTab.substringAfterLast('/').ifEmpty { "No File Open" }) + if (isCurrentDirty) " •" else "",
+            subtitle = "${project?.name ?: "Workspace"}  •  ${openTabs.size} tab${if (openTabs.size == 1) "" else "s"}  [$badgeLabel]",
             onBack = onBack,
             actions = {
                 IconButton(onClick = { editorRef.value?.undo() }, modifier = Modifier.size(40.dp)) {
@@ -205,16 +286,26 @@ fun CodeEditorScreen(
                 IconButton(onClick = { showFindDialog = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.Search, contentDescription = "Find & Replace", tint = c.textSecondary)
                 }
+                if (dirtyTabs.size > 1) {
+                    IconButton(onClick = { saveAllTabs() }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.DoneAll, contentDescription = "Save All Tabs", tint = c.warning)
+                    }
+                }
                 IconButton(onClick = { saveCurrent() }, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Rounded.Save, contentDescription = "Save", tint = if (dirty) c.warning else c.textPrimary)
+                    Icon(Icons.Rounded.Save, contentDescription = "Save", tint = if (isCurrentDirty) c.warning else c.textPrimary)
                 }
                 IconButton(onClick = { showAiCard = !showAiCard }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = "AI Suggest", tint = c.accent)
                 }
                 IconButton(
                     onClick = {
-                        saveCurrent()
-                        project?.let { onRunStack(it, activeTab) } ?: onToast("Create or select a project first", true)
+                        if (isCurrentDirty) {
+                            saveCurrent {
+                                project?.let { onRunStack(it, activeTab) } ?: onToast("Create or select a project first", true)
+                            }
+                        } else {
+                            project?.let { onRunStack(it, activeTab) } ?: onToast("Create or select a project first", true)
+                        }
                     },
                     modifier = Modifier.size(40.dp)
                 ) {
@@ -223,7 +314,7 @@ fun CodeEditorScreen(
             }
         )
 
-        // Multi-tab bar
+        // Multi-file tab bar with unsaved dirty dot, quick `+` file picker, and File Explorer button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -233,9 +324,12 @@ fun CodeEditorScreen(
         ) {
             openTabs.forEach { tab ->
                 val selected = tab == activeTab
+                val tabDirty = tab in dirtyTabs
+                val duplicateBasename = openTabs.count { it.substringAfterLast('/') == tab.substringAfterLast('/') } > 1
+                val tabLabel = if (duplicateBasename) tab else tab.substringAfterLast('/')
                 Column(
                     modifier = Modifier
-                        .clickable { activeTab = tab }
+                        .clickable { switchOrOpenTab(tab) }
                         .background(if (selected) c.background else Color.Transparent)
                 ) {
                     Row(
@@ -244,19 +338,27 @@ fun CodeEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            tab.substringAfterLast('/'),
+                            tabLabel,
                             style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) c.textPrimary else c.textSecondary
                         )
+                        if (tabDirty) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(c.warning)
+                            )
+                        }
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Close tab",
                             tint = c.textMuted,
                             modifier = Modifier
-                                .size(14.dp)
+                                .size(15.dp)
                                 .clickable {
-                                    openTabs.remove(tab)
-                                    if (activeTab == tab) activeTab = openTabs.lastOrNull().orEmpty()
+                                    sessionState = sessionMgr.closeTab(sessionKey, tab)
                                 }
                         )
                     }
@@ -269,10 +371,24 @@ fun CodeEditorScreen(
                 }
             }
             IconButton(
-                onClick = { project?.let { onOpenExplorer(it.id) } ?: onOpenExplorer("active") },
-                modifier = Modifier.size(38.dp)
+                onClick = {
+                    quickFileFilter = ""
+                    scope.launch {
+                        availableFiles = withContext(Dispatchers.IO) {
+                            sessionMgr.listProjectFiles(rootDir)
+                        }
+                        showQuickFilePicker = true
+                    }
+                },
+                modifier = Modifier.size(40.dp)
             ) {
-                Icon(Icons.Rounded.Folder, contentDescription = "Open File", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "Open Another File in Tab", tint = c.accent, modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = { project?.let { onOpenExplorer(it.id) } ?: onOpenExplorer("active") },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(Icons.Rounded.Folder, contentDescription = "File Explorer", tint = c.textSecondary, modifier = Modifier.size(18.dp))
             }
         }
         HorizontalDivider(color = c.borderSubtle)
@@ -290,7 +406,17 @@ fun CodeEditorScreen(
                         setLineSpacing(0f, settings.lineSpacing)
                         colorScheme = buildSoraScheme(c)
                         subscribeAlways(ContentChangeEvent::class.java) {
-                            dirty = true
+                            if (!suppressChangeFlag.value) {
+                                val cur = activeTabRef.value
+                                if (cur.isNotBlank()) {
+                                    sessionState = sessionMgr.updateBuffer(
+                                        sessionKey,
+                                        cur,
+                                        this.text.toString(),
+                                        markDirty = true
+                                    )
+                                }
+                            }
                         }
                         editorRef.value = this
                     }
@@ -303,7 +429,6 @@ fun CodeEditorScreen(
                 }
             )
 
-            // Optional AI inline assistant card
             androidx.compose.animation.AnimatedVisibility(
                 visible = showAiCard,
                 modifier = Modifier
@@ -323,20 +448,28 @@ fun CodeEditorScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Open AI Chat with ${activeTab.substringAfterLast('/')} context to generate edits, explain errors, or produce a unified diff.",
+                        "Open AI Chat with @${activeTab.ifBlank { "project" }} context for deep-thinking analysis and multi-file edits.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary
                     )
                     Spacer(Modifier.height(DonzyxSpacing.sm))
                     Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                        DonzyxButton("Ask Donzyx AI", onClick = { showAiCard = false; onAskAi() })
+                        DonzyxButton(
+                            "Ask Donzyx AI",
+                            onClick = {
+                                if (activeTab.isNotBlank()) {
+                                    container.pendingAiPrompt.value = "Review and improve @$activeTab "
+                                }
+                                showAiCard = false
+                                onAskAi()
+                            }
+                        )
                         DonzyxButton("Dismiss", variant = ButtonVariant.Secondary, onClick = { showAiCard = false })
                     }
                 }
             }
         }
 
-        // Stack-specific status strip for C++ mode (matching Reference 17)
         if (stack == "CPP") {
             Row(
                 modifier = Modifier
@@ -345,16 +478,26 @@ fun CodeEditorScreen(
                     .padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${project?.buildSystem ?: "CMake"} • ${project?.cppStandard ?: "C++20"}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary, modifier = Modifier.weight(1f))
+                Text(
+                    "${project?.buildSystem ?: "CMake"} • ${project?.cppStandard ?: "C++20"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
                 DonzyxButton(
                     text = "Compile & Run",
-                    onClick = { saveCurrent(); project?.let { onRunStack(it, activeTab) } },
+                    onClick = {
+                        if (isCurrentDirty) {
+                            saveCurrent { project?.let { onRunStack(it, activeTab) } }
+                        } else {
+                            project?.let { onRunStack(it, activeTab) }
+                        }
+                    },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
 
-        // Bottom symbol bar matching References (15)-(17)
         HorizontalDivider(color = c.borderSubtle)
         Row(
             modifier = Modifier
@@ -401,6 +544,86 @@ fun CodeEditorScreen(
         }
     }
 
+    if (showQuickFilePicker) {
+        val filteredFiles = remember(availableFiles, quickFileFilter) {
+            if (quickFileFilter.isBlank()) availableFiles
+            else availableFiles.filter { it.contains(quickFileFilter.trim(), ignoreCase = true) }
+        }
+        AlertDialog(
+            onDismissRequest = { showQuickFilePicker = false },
+            title = { Text("Open File in New Tab") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DonzyxTextField(
+                        value = quickFileFilter,
+                        onValueChange = { quickFileFilter = it },
+                        label = "Filter project files",
+                        placeholder = "e.g. index, main, style.css..."
+                    )
+                    if (filteredFiles.isEmpty()) {
+                        Text(
+                            "No matching text files in ${rootDir.name}. Use File Explorer to create a new file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(filteredFiles, key = { it }) { rel ->
+                                val alreadyOpen = rel in openTabs
+                                Surface(
+                                    shape = RoundedCornerShape(DonzyxRadii.sm),
+                                    color = if (alreadyOpen) c.accentSoft else c.surfaceElevated,
+                                    border = BorderStroke(1.dp, if (alreadyOpen) c.accent else c.borderSubtle),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showQuickFilePicker = false
+                                            switchOrOpenTab(rel)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.InsertDriveFile,
+                                            contentDescription = null,
+                                            tint = if (alreadyOpen) c.accent else c.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            rel,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (alreadyOpen) {
+                                            DonzyxBadge("OPEN", color = c.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showQuickFilePicker = false
+                    project?.let { onOpenExplorer(it.id) } ?: onOpenExplorer("active")
+                }) { Text("File Explorer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickFilePicker = false }) { Text("Close") }
+            }
+        )
+    }
+
     if (showFindDialog) {
         AlertDialog(
             onDismissRequest = { showFindDialog = false },
@@ -415,10 +638,10 @@ fun CodeEditorScreen(
                 TextButton(onClick = {
                     showFindDialog = false
                     val ed = editorRef.value ?: return@TextButton
-                    if (findQuery.isNotEmpty()) {
+                    if (findQuery.isNotEmpty() && activeTab.isNotBlank()) {
                         val updated = ed.text.toString().replace(findQuery, replaceText)
                         ed.setText(updated)
-                        dirty = true
+                        sessionState = sessionMgr.updateBuffer(sessionKey, activeTab, updated, markDirty = true)
                         onToast("Replaced occurrences of \"$findQuery\"", false)
                     }
                 }) { Text("Replace All") }
@@ -452,7 +675,6 @@ private fun buildSoraScheme(c: com.donzyx.ide.core.ui.theme.DonzyxColorPalette):
             setColor(EditorColorScheme.SELECTION_HANDLE, c.accent.toArgb())
             setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, c.accent.copy(alpha = 0.35f).toArgb())
         } else {
-            // Crisp high-contrast Light Mode palette (no dark-on-dark invisible code!)
             setColor(EditorColorScheme.WHOLE_BACKGROUND, Color(0xFFFFFFFF).toArgb())
             setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, Color(0xFFF8FAFC).toArgb())
             setColor(EditorColorScheme.LINE_NUMBER, Color(0xFF64748B).toArgb())

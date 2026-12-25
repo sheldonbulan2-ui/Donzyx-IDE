@@ -163,6 +163,9 @@ interface CustomApiProviderDao {
     @Query("SELECT * FROM custom_api_providers ORDER BY name ASC")
     fun observeAll(): Flow<List<CustomApiProviderEntity>>
 
+    @Query("SELECT * FROM custom_api_providers ORDER BY name ASC")
+    suspend fun getAllOnce(): List<CustomApiProviderEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(provider: CustomApiProviderEntity)
 

@@ -104,8 +104,18 @@ fun ProfileScreen(
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var passwordOtpCode by remember { mutableStateOf("") }
+    var sendingPasswordOtp by remember { mutableStateOf(false) }
+    var otpCooldownSec by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var changingPassword by remember { mutableStateOf(false) }
     var passwordMsg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    LaunchedEffect(otpCooldownSec) {
+        if (otpCooldownSec > 0) {
+            kotlinx.coroutines.delay(1000L)
+            otpCooldownSec -= 1
+        }
+    }
 
     var avatarBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatThreadEntity?>(null) }
@@ -306,15 +316,15 @@ fun ProfileScreen(
                 )
             }
 
-            // Change Password Card (live TiDB Cloud API)
+            // Change Password Card (live TiDB Cloud API + mandatory 6-digit Email OTP)
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                    Text("Change Password", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                    Text("Change Password (OTP Protected)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Updates your password directly in the cloud database. Leave current password blank only if you signed up with Google/OTP without setting one.",
+                    "Requires a 6-digit verification code sent to $email. Leave current password blank only if you signed in with Google/OTP without setting a password yet.",
                     style = MaterialTheme.typography.labelSmall,
                     color = c.textMuted
                 )
@@ -342,28 +352,66 @@ fun ProfileScreen(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    DonzyxTextField(
+                        value = passwordOtpCode,
+                        onValueChange = { passwordOtpCode = it.filter(Char::isDigit).take(6) },
+                        label = "6-Digit Email OTP",
+                        placeholder = "123456",
+                        modifier = Modifier.weight(1f)
+                    )
+                    DonzyxButton(
+                        text = if (otpCooldownSec > 0) "Resend (${otpCooldownSec}s)" else "Send OTP",
+                        variant = ButtonVariant.Secondary,
+                        loading = sendingPasswordOtp,
+                        enabled = !sendingPasswordOtp && otpCooldownSec == 0,
+                        onClick = {
+                            passwordMsg = null
+                            sendingPasswordOtp = true
+                            scope.launch {
+                                val res = container.authService.sendChangePasswordOtp()
+                                sendingPasswordOtp = false
+                                res.onSuccess { msg ->
+                                    otpCooldownSec = 60
+                                    passwordMsg = msg to false
+                                    onToast(msg, false)
+                                }.onFailure { err ->
+                                    passwordMsg = (err.message ?: "Failed sending OTP") to true
+                                }
+                            }
+                        }
+                    )
+                }
                 passwordMsg?.let { (msg, isErr) ->
                     Spacer(Modifier.height(6.dp))
                     Text(msg, style = MaterialTheme.typography.bodySmall, color = if (isErr) c.error else c.success)
                 }
                 Spacer(Modifier.height(10.dp))
                 DonzyxButton(
-                    text = "Update Password",
+                    text = "Verify OTP & Update Password",
                     loading = changingPassword,
                     onClick = {
                         passwordMsg = null
                         when {
                             newPassword.length < 8 -> passwordMsg = "New password must be at least 8 characters." to true
                             newPassword != confirmPassword -> passwordMsg = "Passwords do not match." to true
+                            passwordOtpCode.length != 6 -> passwordMsg = "Tap 'Send OTP' and enter the 6-digit code sent to $email." to true
                             else -> {
                                 changingPassword = true
                                 scope.launch {
-                                    val res = container.authService.changePassword(currentPassword, newPassword)
+                                    val res = container.authService.changePassword(currentPassword, newPassword, passwordOtpCode)
                                     changingPassword = false
                                     res.onSuccess { msg ->
                                         currentPassword = ""
                                         newPassword = ""
                                         confirmPassword = ""
+                                        passwordOtpCode = ""
+                                        otpCooldownSec = 0
                                         passwordMsg = msg to false
                                         onToast(msg, false)
                                     }.onFailure { err ->

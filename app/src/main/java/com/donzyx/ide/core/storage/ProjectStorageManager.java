@@ -16,7 +16,6 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.donzyx.ide.core.security.PathSandbox;
-import com.donzyx.ide.engine.ai.pro.ProjectTypeDetector;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -43,6 +42,49 @@ public class ProjectStorageManager {
     public static final String ROOT_FOLDER_NAME = "donzyxideprojects";
     public static final String DISPLAY_ROOT_PATH = "Phone Storage/" + ROOT_FOLDER_NAME;
     public static final int REQUEST_CODE_LEGACY_STORAGE = 4091;
+
+    public enum ProjectTarget {
+        ANDROID_APP("Android App"),
+        WEB_FULLSTACK_PHP("Full-Stack PHP Web"),
+        WEB_NODE("Node.js / SPA Web"),
+        WEB_STATIC("Static Web"),
+        PYTHON("Python Project"),
+        CPP("C++ Native");
+
+        private final String displayName;
+
+        ProjectTarget(String displayName) {
+            this.displayName = displayName;
+        }
+
+        public String displayName() {
+            return displayName;
+        }
+    }
+
+    public static ProjectTarget detectProjectTarget(File dir) {
+        if (dir == null || !dir.isDirectory()) return ProjectTarget.WEB_STATIC;
+        if (new File(dir, "app/src/main/AndroidManifest.xml").exists()
+                || new File(dir, "AndroidManifest.xml").exists()
+                || new File(dir, "build.gradle").exists()
+                || new File(dir, "build.gradle.kts").exists()) {
+            return ProjectTarget.ANDROID_APP;
+        }
+        if (new File(dir, "main.py").exists() || new File(dir, "requirements.txt").exists() || new File(dir, "pyproject.toml").exists()) {
+            return ProjectTarget.PYTHON;
+        }
+        if (new File(dir, "CMakeLists.txt").exists() || new File(dir, "Makefile").exists() || new File(dir, "src/main.cpp").exists() || new File(dir, "main.cpp").exists()) {
+            return ProjectTarget.CPP;
+        }
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.getName().endsWith(".php")) return ProjectTarget.WEB_FULLSTACK_PHP;
+            }
+        }
+        if (new File(dir, "package.json").exists()) return ProjectTarget.WEB_NODE;
+        return ProjectTarget.WEB_STATIC;
+    }
 
     private final File rootDirOverride;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -208,7 +250,7 @@ public class ProjectStorageManager {
     /**
      * Creates donzyxideprojects/<ProjectName>/ and seeds minimal starter files for Web or Android App.
      */
-    public File createProjectFolder(Context context, String projectName, ProjectTypeDetector.ProjectTarget target) throws IOException {
+    public File createProjectFolder(Context context, String projectName, ProjectTarget target) throws IOException {
         if (rootDirOverride == null && !hasStoragePermission(context)) {
             throw new IOException("Storage permission is required to create projects in " + DISPLAY_ROOT_PATH);
         }
@@ -217,7 +259,7 @@ public class ProjectStorageManager {
         }
         String safe = sanitizeFolderName(projectName);
         if (safe.isEmpty()) {
-            safe = target == ProjectTypeDetector.ProjectTarget.ANDROID_APP ? "DonzyxAndroidApp" : "donzyx-web-app";
+            safe = target == ProjectTarget.ANDROID_APP ? "DonzyxAndroidApp" : "donzyx-web-app";
         }
         File root = getRootProjectsDir();
         File candidate = new File(root, safe);
@@ -230,7 +272,7 @@ public class ProjectStorageManager {
             throw new IOException("Failed creating folder: " + candidate.getAbsolutePath());
         }
 
-        if (target == ProjectTypeDetector.ProjectTarget.ANDROID_APP) {
+        if (target == ProjectTarget.ANDROID_APP) {
             File srcDir = new File(candidate, "app/src/main/java/com/donzyx/app");
             File resDir = new File(candidate, "app/src/main/res/layout");
             srcDir.mkdirs();

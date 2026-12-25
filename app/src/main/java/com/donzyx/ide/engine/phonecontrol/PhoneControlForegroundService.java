@@ -72,7 +72,7 @@ public class PhoneControlForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (!container.getProModeLockManager().canRunProMode() || !container.getOverlayThemePrefs().isPhoneControlEnabled()) {
+        if (!container.getOverlayThemePrefs().isPhoneControlEnabled()) {
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -184,7 +184,7 @@ public class PhoneControlForegroundService extends Service {
                     "Phone Control",
                     NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Pro Mode Phone Control active session & emergency STOP");
+            ch.setDescription("Phone Control active session & emergency STOP");
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
         }

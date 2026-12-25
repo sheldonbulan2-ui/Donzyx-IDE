@@ -51,7 +51,6 @@ import com.donzyx.ide.core.ui.components.DonzyxToastOverlay
 import com.donzyx.ide.core.ui.components.ToastMessage
 import com.donzyx.ide.core.ui.theme.DonzyxTheme
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
-import com.donzyx.ide.features.agent.AiAgentScreen
 import com.donzyx.ide.features.agent.AiChatScreen
 import com.donzyx.ide.features.agent.ApiKeysScreen
 import com.donzyx.ide.features.agent.DiffViewerScreen
@@ -84,8 +83,8 @@ import com.donzyx.ide.features.settings.AppearanceScreen
 import com.donzyx.ide.features.settings.DbAndGitScreen
 import com.donzyx.ide.features.settings.McpServersScreen
 import com.donzyx.ide.features.settings.SettingsHubScreen
+import com.donzyx.ide.features.phonecontrol.PhoneControlScreen
 import com.donzyx.ide.features.settings.SkillsPluginsScreen
-import com.donzyx.ide.features.subscription.SubscriptionScreen
 import kotlinx.coroutines.delay
 import java.net.URLDecoder
 
@@ -717,18 +716,10 @@ private fun DonzyxAppRoot(startDestination: String) {
                     onToast = showToast
                 )
             }
-            composable(Routes.SUBSCRIPTION) {
-                SubscriptionScreen(
+            composable(Routes.PHONE_CONTROL) {
+                PhoneControlScreen(
                     onBack = { navController.popBackStack() },
                     onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } },
-                    onToast = showToast
-                )
-            }
-            composable(Routes.AI_AGENT) {
-                AiAgentScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenDiff = { id -> navController.navigate(Routes.diffViewer(id)) },
-                    onViewLogs = { navController.navigate(Routes.INSTALL_LOGS) },
                     onToast = showToast
                 )
             }

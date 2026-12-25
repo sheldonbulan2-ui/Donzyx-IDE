@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -46,16 +47,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
@@ -66,6 +70,8 @@ import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -125,8 +131,6 @@ import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
 import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
-import com.donzyx.ide.engine.ai.pro.ProAgenticRunner
-import com.donzyx.ide.engine.ai.pro.VisualDiffBuilder
 import com.donzyx.ide.engine.builders.WorkflowRunSummary
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.terminal.TerminalLine
@@ -134,13 +138,12 @@ import com.donzyx.ide.engine.terminal.TerminalLineKind
 import com.donzyx.ide.features.agent.TaskChecklistCard
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
 import com.donzyx.ide.features.navigation.Routes
-import com.donzyx.ide.features.pro.ProDiffPreviewSheet
-import com.donzyx.ide.features.pro.ProModeLockedSheet
-import com.donzyx.ide.features.pro.ProModeProgressBar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
-// Pure jet-black Termux high-contrast palette (matches screenshot on Light/Dark/OLED themes)
 private object TermuxColors {
     val Bg = Color(0xFF000000)
     val Output = Color(0xFFFFFFFF)
@@ -168,7 +171,12 @@ private fun formatTermuxLine(line: TerminalLine): AnnotatedString {
         val args = parts.getOrElse(1) { "" }
         return buildAnnotatedString {
             withStyle(SpanStyle(color = TermuxColors.Prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
-            withStyle(SpanStyle(color = if (cmdWord in setOf("python3", "python", "g++", "gcc", "clang++", "cmake", "make", "node", "php", "git")) Color(0xFF4ADE80) else TermuxColors.Output, fontWeight = FontWeight.SemiBold)) {
+            withStyle(
+                SpanStyle(
+                    color = if (cmdWord in setOf("python3", "python", "g++", "gcc", "clang++", "cmake", "make", "node", "php", "git")) Color(0xFF4ADE80) else TermuxColors.Output,
+                    fontWeight = FontWeight.SemiBold
+                )
+            ) {
                 append(cmdWord)
             }
             if (args.isNotEmpty()) {
@@ -206,7 +214,7 @@ private fun TermuxViewport(
     )
 
     LaunchedEffect(lines.size, running) {
-        val targetIdx = lines.size // scroll to live prompt / loading row
+        val targetIdx = lines.size
         listState.animateScrollToItem(targetIdx)
     }
 
@@ -227,7 +235,6 @@ private fun TermuxViewport(
                     keyboard?.show()
                 }
         ) {
-            // Hidden inline keyboard sink so typing goes directly into the live `$ █` prompt inside the terminal
             BasicTextField(
                 value = input,
                 onValueChange = { next ->
@@ -267,7 +274,6 @@ private fun TermuxViewport(
                     )
                 }
 
-                // Live loading row while real compiler / interpreter runs
                 if (running) {
                     item(key = "__loading__") {
                         Row(
@@ -290,7 +296,6 @@ private fun TermuxViewport(
                     }
                 }
 
-                // Inline live `$ █` prompt (or stdin input prompt while running)
                 item(key = "__live_prompt__") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -323,7 +328,6 @@ private fun TermuxViewport(
                 }
             }
 
-            // Side-docked Ask AI button (highlights Fix Error on non-zero exit code)
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (hasError) Color(0xFF450A0A) else Color(0xFF111827),
@@ -355,6 +359,83 @@ private fun TermuxViewport(
     }
 }
 
+internal fun discoverProjectApks(projectDir: File?, buildOutputsDir: File): List<File> {
+    val found = LinkedHashMap<String, File>()
+    fun collectFrom(dir: File, depth: Int) {
+        if (depth > 5 || !dir.exists() || !dir.isDirectory) return
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                if (child.name !in setOf(".git", "node_modules", ".gradle", ".idea", "__pycache__")) {
+                    collectFrom(child, depth + 1)
+                }
+            } else if (child.isFile && child.extension.equals("apk", ignoreCase = true) && child.length() > 0L) {
+                found[child.absolutePath] = child
+            }
+        }
+    }
+    if (projectDir != null) collectFrom(projectDir, 0)
+    collectFrom(buildOutputsDir, 0)
+    return found.values.sortedByDescending { it.lastModified() }
+}
+
+private fun formatFileSizeShort(bytes: Long): String = when {
+    bytes >= 1_048_576L -> String.format(Locale.US, "%.2f MB", bytes / 1_048_576.0)
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+/**
+ * Installs a built `.apk` cleanly on Android 8–15:
+ * - Verifies `canRequestPackageInstalls()` on Android 8.0+ first
+ * - Resolves a `content://` URI via FileProvider (staging into `cacheDir/apk_installer` if needed
+ *   so external/OEM storage mounts never fail `FileProvider.getUriForFile`)
+ */
+internal fun installApkSafely(
+    context: Context,
+    apkFile: File,
+    onToast: (String, Boolean) -> Unit
+) {
+    if (!apkFile.exists() || apkFile.length() == 0L) {
+        onToast("APK file not found or empty: ${apkFile.name}", true)
+        return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        onToast("Enable 'Allow from this source' for Donzyx IDE, then tap Install APK again.", false)
+        runCatching {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+        }.onFailure { err ->
+            onToast("Cannot open Install Unknown Apps settings: ${err.message}", true)
+        }
+        return
+    }
+
+    runCatching {
+        val authority = "${context.packageName}.fileprovider"
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, authority, apkFile)
+        }.getOrElse {
+            // Automatic cache staging fallback for non-standard SD/OEM mounts
+            val stageDir = File(context.cacheDir, "apk_installer").apply { mkdirs() }
+            stageDir.listFiles()?.filter { it.name != apkFile.name }?.forEach { runCatching { it.delete() } }
+            val staged = File(stageDir, apkFile.name)
+            apkFile.copyTo(staged, overwrite = true)
+            FileProvider.getUriForFile(context, authority, staged)
+        }
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+    }.onFailure { err ->
+        onToast("APK install failed: ${err.message}", true)
+    }
+}
+
 @Composable
 fun ApkBuilderScreen(
     projectId: String,
@@ -366,15 +447,27 @@ fun ApkBuilderScreen(
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     val context = LocalContext.current
+    val settings by container.settingsStore.settings.collectAsState(
+        initial = com.donzyx.ide.core.data.datastore.AppSettings()
+    )
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
-    val project = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == "APK" }
-    val ghToken = container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN)
-    var buildMode by remember { mutableStateOf("Cloud Build") }
-    val apkOutput = remember(project) {
-        project?.let { File(container.prootRuntime.buildOutputsDir, "${it.name}-debug.apk") }
+    val project = remember(projectId, allProjects, settings.activeProjectId) {
+        allProjects.firstOrNull { it.id == projectId }
+            ?: allProjects.firstOrNull { it.id == settings.activeProjectId }
+            ?: allProjects.firstOrNull { it.stack == "APK" }
+            ?: allProjects.firstOrNull()
     }
+    val projectDir = remember(project) { project?.let { File(it.rootPath) } }
+    val ghToken = container.keystore.getString(KeystoreManager.KEY_GITHUB_TOKEN)
     val verifiedDistro = container.terminalManager.resolvedDistroId()
+    var buildMode by remember { mutableStateOf(if (verifiedDistro != null) "On-Device" else "Cloud Build") }
     val scope = rememberCoroutineScope()
+
+    var discoveredApks by remember { mutableStateOf<List<File>>(emptyList()) }
+    var selectedApkPath by remember { mutableStateOf("") }
+    var scanTick by remember { mutableIntStateOf(0) }
+    var buildingLocalApk by remember { mutableStateOf(false) }
+
     var cloudRepo by remember { mutableStateOf("") }
     var cloudBranch by remember { mutableStateOf("main") }
     var cloudWorkflow by remember { mutableStateOf("android-build.yml") }
@@ -383,8 +476,178 @@ fun ApkBuilderScreen(
     var runs by remember { mutableStateOf<List<WorkflowRunSummary>>(emptyList()) }
     var toolchainLog by remember { mutableStateOf("") }
 
+    LaunchedEffect(project?.id, scanTick, buildingLocalApk) {
+        val list = withContext(Dispatchers.IO) {
+            discoverProjectApks(projectDir, container.prootRuntime.buildOutputsDir)
+        }
+        discoveredApks = list
+        if (selectedApkPath.isBlank() || list.none { it.absolutePath == selectedApkPath }) {
+            selectedApkPath = list.firstOrNull()?.absolutePath.orEmpty()
+        }
+    }
+
+    val selectedApk = remember(discoveredApks, selectedApkPath) {
+        discoveredApks.firstOrNull { it.absolutePath == selectedApkPath } ?: discoveredApks.firstOrNull()
+    }
+
+    fun buildAndSignOnDevice() {
+        val proj = project ?: run {
+            onToast("Select or create an Android APK project first.", true)
+            return
+        }
+        if (verifiedDistro == null) {
+            onToast("Install the Linux Environment first for on-device APK compilation.", true)
+            return
+        }
+        val pDir = File(proj.rootPath)
+        container.terminalManager.bindProject(proj.id, pDir)
+        buildingLocalApk = true
+        toolchainLog = "Building & signing debug APK inside /tmp/donzyx_apk_build (open Terminal for live output)..."
+        val slug = proj.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "app" }
+        val guestProjDir = container.prootRuntime.hostToGuestDir(pDir)
+        val guestOutCopy = container.prootRuntime.hostToGuestDir(container.prootRuntime.buildOutputsDir)
+        val pkgId = proj.packageId.ifBlank { "com.donzyx.generated" }
+
+        val buildScript = """
+            set -e
+            WORK="/tmp/donzyx_apk_build/$slug"
+            rm -rf "${'$'}WORK"
+            mkdir -p "${'$'}WORK/project" "${'$'}GUEST_DIST" "$guestOutCopy"
+            cp -a "$guestProjDir"/. "${'$'}WORK/project/" 2>/dev/null || true
+            cd "${'$'}WORK/project"
+            KEYSTORE="/root/.android/debug.keystore"
+            mkdir -p /root/.android
+            if [ ! -f "${'$'}KEYSTORE" ] && command -v keytool >/dev/null 2>&1; then
+                keytool -genkeypair -v -keystore "${'$'}KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 || true
+            fi
+            BUILT_APK=""
+            if [ -f "./gradlew" ] && { [ -n "${'$'}ANDROID_HOME" ] || [ -d "/root/android-sdk" ] || [ -d "/usr/lib/android-sdk" ]; }; then
+                chmod +x ./gradlew
+                export ANDROID_SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/lib/android-sdk}"
+                ./gradlew assembleDebug --no-daemon
+                BUILT_APK=${'$'}(find app/build/outputs/apk -name "*.apk" | head -n 1)
+            elif command -v gradle >/dev/null 2>&1 && [ -f "build.gradle" -o -f "build.gradle.kts" ] && [ -d "/usr/lib/android-sdk" -o -d "/root/android-sdk" ]; then
+                export ANDROID_SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/lib/android-sdk}"
+                gradle assembleDebug --no-daemon
+                BUILT_APK=${'$'}(find . -path "*outputs/apk/*.apk" | head -n 1)
+            elif command -v aapt >/dev/null 2>&1 && command -v javac >/dev/null 2>&1; then
+                ANDROID_JAR=${'$'}(find /usr/lib/android-sdk /root/android-sdk /usr/share -name "android.jar" 2>/dev/null | head -n 1)
+                if [ -z "${'$'}ANDROID_JAR" ]; then
+                    echo "error: android.jar not found. Tap 'Setup Local APK Tools' first."
+                    exit 2
+                fi
+                mkdir -p "${'$'}WORK/gen" "${'$'}WORK/obj" "${'$'}WORK/bin"
+                MANIFEST=${'$'}(find . -name "AndroidManifest.xml" | head -n 1)
+                RES_DIR=${'$'}(dirname "${'$'}MANIFEST")/res
+                JAVA_DIR=${'$'}(dirname "${'$'}MANIFEST")/java
+                if [ ! -f "${'$'}MANIFEST" ]; then
+                    mkdir -p "${'$'}WORK/min/res/values" "${'$'}WORK/min/java"
+                    MANIFEST="${'$'}WORK/min/AndroidManifest.xml"
+                    RES_DIR="${'$'}WORK/min/res"
+                    JAVA_DIR="${'$'}WORK/min/java"
+                    cat > "${'$'}MANIFEST" <<EOF
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkgId" android:versionCode="1" android:versionName="1.0">
+                <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+                <application android:label="$slug">
+                    <activity android:name=".MainActivity" android:exported="true">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN" />
+                            <category android:name="android.intent.category.LAUNCHER" />
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+            EOF
+                    PKG_PATH=${'$'}(echo "$pkgId" | tr '.' '/')
+                    mkdir -p "${'$'}JAVA_DIR/${'$'}PKG_PATH"
+                    cat > "${'$'}JAVA_DIR/${'$'}PKG_PATH/MainActivity.java" <<EOF
+            package $pkgId;
+            import android.app.Activity;
+            import android.os.Bundle;
+            import android.widget.TextView;
+            public class MainActivity extends Activity {
+                @Override protected void onCreate(Bundle b) {
+                    super.onCreate(b);
+                    TextView tv = new TextView(this);
+                    tv.setText("$slug built on-device with Donzyx IDE");
+                    tv.setTextSize(18f);
+                    tv.setPadding(48, 96, 48, 48);
+                    setContentView(tv);
+                }
+            }
+            EOF
+                fi
+                [ -d "${'$'}RES_DIR" ] || mkdir -p "${'$'}RES_DIR"
+                aapt package -f -m -J "${'$'}WORK/gen" -M "${'$'}MANIFEST" -S "${'$'}RES_DIR" -I "${'$'}ANDROID_JAR"
+                JAVA_FILES=${'$'}(find "${'$'}WORK/gen" "${'$'}JAVA_DIR" -name "*.java" 2>/dev/null)
+                if [ -z "${'$'}JAVA_FILES" ]; then
+                    echo "error: No .java source files found to compile (Kotlin builds require Android SDK + Gradle)."
+                    exit 3
+                fi
+                javac -source 1.8 -target 1.8 -bootclasspath "${'$'}ANDROID_JAR" -classpath "${'$'}ANDROID_JAR" -d "${'$'}WORK/obj" ${'$'}JAVA_FILES
+                if command -v d8 >/dev/null 2>&1; then
+                    CLASS_FILES=${'$'}(find "${'$'}WORK/obj" -name "*.class")
+                    d8 --lib "${'$'}ANDROID_JAR" --output "${'$'}WORK/bin" ${'$'}CLASS_FILES
+                elif command -v dx >/dev/null 2>&1; then
+                    dx --dex --output="${'$'}WORK/bin/classes.dex" "${'$'}WORK/obj"
+                else
+                    echo "error: Neither d8 nor dx found. Tap 'Setup Local APK Tools' first."
+                    exit 4
+                fi
+                aapt package -f -M "${'$'}MANIFEST" -S "${'$'}RES_DIR" -I "${'$'}ANDROID_JAR" -F "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin"
+                if command -v zipalign >/dev/null 2>&1; then
+                    zipalign -f 4 "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin/aligned.apk"
+                else
+                    cp "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin/aligned.apk"
+                fi
+                if command -v apksigner >/dev/null 2>&1; then
+                    apksigner sign --ks "${'$'}KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "${'$'}WORK/bin/$slug-debug.apk" "${'$'}WORK/bin/aligned.apk"
+                else
+                    jarsigner -keystore "${'$'}KEYSTORE" -storepass android -keypass android "${'$'}WORK/bin/aligned.apk" androiddebugkey
+                    mv "${'$'}WORK/bin/aligned.apk" "${'$'}WORK/bin/$slug-debug.apk"
+                fi
+                BUILT_APK="${'$'}WORK/bin/$slug-debug.apk"
+            else
+                echo "error: Local Android build tools (openjdk-17 / aapt / d8) are not installed yet. Tap 'Setup Local APK Tools' first."
+                exit 5
+            fi
+            if [ -n "${'$'}BUILT_APK" ] && [ -f "${'$'}BUILT_APK" ]; then
+                mkdir -p "$guestProjDir/dist" "$guestOutCopy"
+                cp -f "${'$'}BUILT_APK" "$guestProjDir/dist/$slug-debug.apk"
+                cp -f "${'$'}BUILT_APK" "$guestOutCopy/$slug-debug.apk"
+                echo "APK_READY: $guestProjDir/dist/$slug-debug.apk"
+            else
+                echo "error: Build finished without producing an APK."
+                exit 6
+            fi
+        """.trimIndent().replace("${'$'}GUEST_DIST", "$guestProjDir/dist")
+
+        scope.launch {
+            val exit = container.terminalManager.executeCommand("bash", buildScript, pDir)
+            buildingLocalApk = false
+            scanTick++
+            if (exit == 0) {
+                toolchainLog = "Signed APK ready in dist/$slug-debug.apk — tap Install APK below!"
+                onToast("Built & signed $slug-debug.apk!", false)
+            } else {
+                toolchainLog = "Build failed (exit $exit). Open Terminal > bash tab to view compiler details."
+                onToast("APK build failed (exit $exit) — check Terminal output", true)
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
-        DonzyxTopBar(title = "APK Builder & Compiler", subtitle = project?.name ?: "Android", onBack = onBack)
+        DonzyxTopBar(
+            title = "APK Builder & Installer",
+            subtitle = project?.name ?: "Android",
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = { scanTick++ }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Rescan APKs", tint = c.textSecondary)
+                }
+            }
+        )
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -398,7 +661,8 @@ fun ApkBuilderScreen(
                     Column(Modifier.weight(1f)) {
                         Text(project?.name ?: "No APK Project Selected", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                         Text(
-                            if (project != null) "Package: ${project.packageId} • ${project.language}" else "Create an Android APK project first.",
+                            if (project != null) "Package: ${project.packageId.ifBlank { "com.donzyx.app" }} • ${project.rootPath}"
+                            else "Create or select a project first.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary
                         )
@@ -406,8 +670,90 @@ fun ApkBuilderScreen(
                 }
             }
 
+            // Ready-to-Install Discovered APKs Card
+            DonzyxCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = if (selectedApk != null) c.success.copy(alpha = 0.5f) else c.borderSubtle
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        Icons.Rounded.InstallMobile,
+                        contentDescription = null,
+                        tint = if (selectedApk != null) c.success else c.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        "Installable APKs (${discoveredApks.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { scanTick++ }) {
+                        Text("Rescan", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (discoveredApks.isEmpty()) {
+                    Text(
+                        "No built .apk found in this project yet. Tap 'Build & Sign Debug APK' below or download an artifact from Cloud Build.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary
+                    )
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        discoveredApks.forEach { apk ->
+                            val isSelected = selectedApk?.absolutePath == apk.absolutePath
+                            val relLabel = projectDir?.let { root ->
+                                runCatching {
+                                    apk.relativeTo(root).path.replace('\\', '/')
+                                }.getOrNull()?.takeIf { !it.startsWith("..") }
+                            } ?: apk.name
+                            Surface(
+                                shape = RoundedCornerShape(DonzyxRadii.sm),
+                                color = if (isSelected) c.accentSoft else c.surfaceElevated,
+                                border = BorderStroke(1.dp, if (isSelected) c.accent else c.borderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedApkPath = apk.absolutePath }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Android,
+                                        contentDescription = null,
+                                        tint = if (isSelected) c.accent else StackColors.Apk,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(apk.name, style = MaterialTheme.typography.labelMedium, color = c.textPrimary)
+                                        Text(
+                                            "$relLabel • ${formatFileSizeShort(apk.length())}",
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.textSecondary
+                                        )
+                                    }
+                                    DonzyxButton(
+                                        text = "Install",
+                                        variant = ButtonVariant.Success,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        onClick = {
+                                            selectedApkPath = apk.absolutePath
+                                            installApkSafely(context, apk, onToast)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                listOf("Cloud Build", "On-Device").forEach { mode ->
+                listOf("On-Device", "Cloud Build").forEach { mode ->
                     FilterChip(
                         selected = buildMode == mode,
                         onClick = { buildMode = mode },
@@ -424,7 +770,7 @@ fun ApkBuilderScreen(
                 if (ghToken.isNullOrBlank()) {
                     DonzyxErrorBanner(
                         message = "GitHub Token Not Configured",
-                        detail = "Add your GitHub Personal Access Token in Settings > API Keys to trigger real GitHub Actions APK builds and download artifacts."
+                        detail = "Add your GitHub Personal Access Token in Settings > API Keys to trigger GitHub Actions APK builds, or switch to On-Device build."
                     )
                 } else {
                     DonzyxTextField(value = cloudRepo, onValueChange = { cloudRepo = it }, label = "GitHub Repo (owner/repo)", placeholder = "username/my-android-app")
@@ -474,11 +820,14 @@ fun ApkBuilderScreen(
                             runs.forEach { run ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        if (run.htmlUrl.isNotBlank()) {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))) }
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (run.htmlUrl.isNotBlank()) {
+                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))) }
+                                            }
                                         }
-                                    }.padding(vertical = 6.dp)
+                                        .padding(vertical = 6.dp)
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text("${run.name} #${run.id}", style = MaterialTheme.typography.labelMedium, color = c.textPrimary)
@@ -501,13 +850,26 @@ fun ApkBuilderScreen(
                 if (verifiedDistro == null) {
                     DonzyxErrorBanner(
                         message = "PRoot Linux RootFS Not Installed",
-                        detail = "Install Ubuntu/Debian/Alpine RootFS first to inspect or run OpenJDK/Gradle checks on-device. Cloud Build is recommended for fast APK compilation."
+                        detail = "Install Ubuntu/Debian/Alpine RootFS first to compile and sign APKs on-device."
                     )
                 } else {
                     DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("On-Device Toolchain ($verifiedDistro)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        Text("On-Device APK Compiler ($verifiedDistro)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                         Spacer(Modifier.height(4.dp))
-                        Text("Check java, javac, gradle & aapt2 inside PRoot, or install OpenJDK 17 headless.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                        Text(
+                            "Compiles inside PRoot /tmp (bypassing shared-storage noexec), V1+V2 signs with debug keystore, and saves to dist/<project>-debug.apk.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        DonzyxButton(
+                            text = if (buildingLocalApk) "Building & Signing APK..." else "Build & Sign Debug APK",
+                            leadingIcon = Icons.Rounded.Build,
+                            loading = buildingLocalApk,
+                            enabled = !buildingLocalApk && project != null,
+                            onClick = ::buildAndSignOnDevice,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DonzyxButton(
@@ -515,13 +877,13 @@ fun ApkBuilderScreen(
                                 variant = ButtonVariant.Secondary,
                                 onClick = {
                                     scope.launch {
-                                        val projDir = project?.let { File(it.rootPath) }
+                                        projectDir?.let { container.terminalManager.bindProject(project?.id, it) }
                                         container.terminalManager.executeCommand(
                                             "bash",
-                                            "which java javac gradle aapt2 d8 || true; java -version 2>&1 || true",
-                                            projDir
+                                            "which java javac gradle aapt aapt2 d8 dx zipalign apksigner keytool || true; find /usr/lib/android-sdk /root/android-sdk -name android.jar 2>/dev/null || true",
+                                            projectDir
                                         )
-                                        toolchainLog = "Output sent to Terminal > bash tab."
+                                        toolchainLog = "Toolchain probe output sent to Terminal > bash tab."
                                         onToast("Checked APK toolchain in Terminal", false)
                                     }
                                 },
@@ -529,16 +891,18 @@ fun ApkBuilderScreen(
                             )
                             DonzyxButton(
                                 text = "Setup Local APK Tools",
+                                variant = ButtonVariant.Secondary,
                                 leadingIcon = Icons.Rounded.Download,
                                 onClick = {
                                     scope.launch {
+                                        projectDir?.let { container.terminalManager.bindProject(project?.id, it) }
                                         val installCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
-                                            "apk update && apk add --no-cache openjdk17 gradle"
+                                            "apk update && apk add --no-cache openjdk17 gradle android-tools"
                                         } else {
-                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner gradle"
+                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner dalvik-exchange android-sdk-platform-23 gradle || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner gradle"
                                         }
-                                        container.terminalManager.executeCommand("bash", installCmd)
-                                        toolchainLog = "Install running in Terminal > bash tab (build outputs use /tmp/donzyx_apk_build to avoid noexec)."
+                                        container.terminalManager.executeCommand("bash", installCmd, projectDir)
+                                        toolchainLog = "Installing OpenJDK 17 + Android build tools in Terminal > bash tab..."
                                         onToast("Started local APK toolchain setup in Terminal", false)
                                     }
                                 },
@@ -546,11 +910,11 @@ fun ApkBuilderScreen(
                             )
                         }
                         if (toolchainLog.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(toolchainLog, style = MaterialTheme.typography.labelSmall, color = c.info)
                             Spacer(Modifier.height(6.dp))
                             DonzyxButton(
-                                text = "Open Terminal (Live Output)",
+                                text = "Open Project Terminal (Live Output)",
                                 variant = ButtonVariant.Secondary,
                                 leadingIcon = Icons.Rounded.Terminal,
                                 onClick = onOpenTerminal,
@@ -560,44 +924,28 @@ fun ApkBuilderScreen(
                     }
                 }
             }
-
-            DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Build Pipeline Stages", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                Spacer(Modifier.height(8.dp))
-                listOf(
-                    "1. Scan AndroidManifest.xml & .github/workflows/android-build.yml",
-                    "2. Resource compilation (AAPT2)",
-                    "3. Compile Java/Kotlin source code",
-                    "4. D8 dexing (classes.dex)",
-                    "5. Package, Sign & Zipalign APK"
-                ).forEach { stage ->
-                    Text(stage, style = MaterialTheme.typography.bodySmall, color = c.textSecondary, modifier = Modifier.padding(vertical = 3.dp))
-                }
-            }
         }
         Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.lg), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                DonzyxButton("View Logs", variant = ButtonVariant.Secondary, onClick = onViewLogs, modifier = Modifier.weight(1f))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.lg),
+                horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)
+            ) {
                 DonzyxButton(
-                    text = "Install APK",
-                    variant = ButtonVariant.Success,
-                    enabled = apkOutput?.exists() == true,
-                    onClick = {
-                        val file = apkOutput ?: return@DonzyxButton
-                        if (!context.packageManager.canRequestPackageInstalls()) {
-                            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                            return@DonzyxButton
-                        }
-                        runCatching {
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            context.startActivity(installIntent)
-                        }.onFailure { onToast("Install failed: ${it.message}", true) }
-                    },
+                    "Terminal",
+                    variant = ButtonVariant.Secondary,
+                    leadingIcon = Icons.Rounded.Terminal,
+                    onClick = onOpenTerminal,
                     modifier = Modifier.weight(1f)
+                )
+                DonzyxButton(
+                    text = if (selectedApk != null) "Install ${selectedApk.name}" else "Install APK",
+                    variant = ButtonVariant.Success,
+                    enabled = selectedApk != null && !buildingLocalApk,
+                    onClick = {
+                        val file = selectedApk ?: return@DonzyxButton
+                        installApkSafely(context, file, onToast)
+                    },
+                    modifier = Modifier.weight(1.3f)
                 )
             }
         }
@@ -624,14 +972,6 @@ fun LocalWebServerScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var lastWebError by remember { mutableStateOf("") }
-    var proRunning by remember { mutableStateOf(false) }
-    var proBadge by remember { mutableStateOf("WEB") }
-    var proPhase by remember { mutableStateOf("") }
-    var proSlot by remember { mutableStateOf("") }
-    var proDetail by remember { mutableStateOf("") }
-    var proDiffs by remember { mutableStateOf<List<VisualDiffBuilder.FileDiff>?>(null) }
-    var proNotes by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showProLockedSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -786,59 +1126,11 @@ fun LocalWebServerScreen(
                     }
                 }
             }
-            if (proRunning) {
-                ProModeProgressBar(
-                    targetBadge = proBadge,
-                    phase = proPhase,
-                    activeSlot = proSlot,
-                    detail = proDetail,
-                    onStop = { container.proAgenticRunner.cancel() }
-                )
-            }
             if (lastWebError.isNotBlank()) {
                 DonzyxCard(modifier = Modifier.fillMaxWidth(), borderColor = c.error.copy(alpha = 0.5f)) {
                     Text("Captured Live Preview Error", style = MaterialTheme.typography.labelSmall, color = c.error)
+                    Spacer(Modifier.height(4.dp))
                     Text(lastWebError, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
-                    Spacer(Modifier.height(6.dp))
-                    DonzyxButton(
-                        text = if (container.proModeLockManager.canRunProMode()) "Pro Auto-Fix Web Error (5x)" else "Pro Auto-Fix Web Error (Locked)",
-                        variant = ButtonVariant.Secondary,
-                        loading = proRunning,
-                        onClick = {
-                            val proj = project ?: return@DonzyxButton
-                            if (!container.proModeLockManager.canRunProMode()) {
-                                showProLockedSheet = true
-                                return@DonzyxButton
-                            }
-                            proRunning = true
-                            container.proAgenticRunner.runDualTargetAutoFix(
-                                proj.id, File(proj.rootPath), proj.entryFile, lastWebError,
-                                object : ProAgenticRunner.AgentCallback {
-                                    override fun onProgress(targetBadge: String, phase: String, activeSlot: String, detail: String) {
-                                        proBadge = targetBadge; proPhase = phase; proSlot = activeSlot; proDetail = detail
-                                    }
-                                    override fun onDiffReady(diffs: MutableList<VisualDiffBuilder.FileDiff>, checkpointId: String, reviewNotes: MutableList<String>, autoApplied: Boolean) {
-                                        proRunning = false
-                                        if (autoApplied) {
-                                            lastWebError = ""
-                                            webViewRef?.reload()
-                                            onToast("Pro Mode fixed & reloaded (${diffs.size} file)", false)
-                                        } else {
-                                            proNotes = reviewNotes.toList()
-                                            proDiffs = diffs.toList()
-                                        }
-                                    }
-                                    override fun onBlocked(reason: String) {
-                                        proRunning = false; showProLockedSheet = true
-                                    }
-                                    override fun onError(message: String, restoreCheckpointId: String) {
-                                        proRunning = false; onToast(message, true)
-                                    }
-                                }
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
             if (recentLogs.isNotEmpty()) {
@@ -893,34 +1185,6 @@ fun LocalWebServerScreen(
             confirmButton = { TextButton(onClick = { showQr = false }) { Text("Close") } }
         )
     }
-    if (showProLockedSheet) {
-        ProModeLockedSheet(
-            onDismiss = { showProLockedSheet = false },
-            onUpgradeClicked = {
-                container.proModeLockManager.triggerUpgrade()
-                onToast("Pro Mode billing verification not connected yet", false)
-            }
-        )
-    }
-    proDiffs?.let { diffs ->
-        ProDiffPreviewSheet(
-            diffs = diffs,
-            reviewNotes = proNotes,
-            onApply = { chosen ->
-                val proj = project
-                if (proj != null && chosen.isNotEmpty()) {
-                    runCatching {
-                        container.proAgenticRunner.applySelectedDiffs(File(proj.rootPath), chosen)
-                        lastWebError = ""
-                        webViewRef?.reload()
-                        onToast("Applied ${chosen.size} Pro Mode fix(es)", false)
-                    }.onFailure { err -> onToast("Apply failed: ${err.message}", true) }
-                }
-                proDiffs = null
-            },
-            onDismiss = { proDiffs = null }
-        )
-    }
 }
 
 @Composable
@@ -948,11 +1212,16 @@ fun StackConsoleScreen(
     val container = LocalAppContainer.current
     val scope = rememberCoroutineScope()
     val tabId = if (mode == "PYTHON") "python" else "cpp"
-    val tabs by container.terminalManager.tabs.collectAsState()
-    val tab = tabs.firstOrNull { it.id == tabId }
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == mode }
-    val listState = rememberLazyListState()
+
+    // Bind isolated per-project terminal workspace
+    LaunchedEffect(project?.id, project?.rootPath) {
+        container.terminalManager.bindProject(project?.id, project?.let { File(it.rootPath) })
+    }
+
+    val tabs by container.terminalManager.tabs.collectAsState()
+    val tab = tabs.firstOrNull { it.id == tabId }
     var inputText by remember { mutableStateOf("") }
 
     val verifiedDistro = container.terminalManager.resolvedDistroId()
@@ -1003,17 +1272,6 @@ fun StackConsoleScreen(
     val hasGpp = gppPath != null || clangPath != null
     val hasPython = pythonPath != null
 
-    LaunchedEffect(project) {
-        if (project != null) {
-            container.terminalManager.setTabWorkingDir(tabId, File(project.rootPath))
-        }
-    }
-
-    LaunchedEffect(tab?.lines?.size) {
-        val sz = tab?.lines?.size ?: 0
-        if (sz > 0) listState.animateScrollToItem(sz - 1)
-    }
-
     val quickCmds = if (mode == "PYTHON") {
         listOf("python3 --version", "pip3 list", "ls -la", "clear")
     } else {
@@ -1041,7 +1299,6 @@ fun StackConsoleScreen(
                 else -> "g++"
             }
             val stdFlag = if (isC) "-std=c17" else "-std=c++$std"
-            // Output compiled binary to PRoot /tmp so /storage/emulated/0 (noexec) never blocks execution!
             "mkdir -p /tmp/donzyx_cpp_out && $compilerBin $stdFlag -Iinclude -Wall -Wextra $srcQ -o /tmp/donzyx_cpp_out/$projSlug && /tmp/donzyx_cpp_out/$projSlug"
         }
         scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
@@ -1059,60 +1316,6 @@ fun StackConsoleScreen(
                 container.terminalManager.executeCommand(tabId, text, cwd)
             }
         }
-    }
-
-    fun triggerQualityAutoFix() {
-        val proj = project ?: return
-        val errLog = container.terminalManager.buildAiErrorContext(tabId)
-        fixRunning = true
-        fixDone = false
-        fixFailed = false
-        fixSummary = ""
-        fixStatus = "Starting..."
-        container.aiAutoFixRunner.runAutoFixFromLog(
-            File(proj.rootPath),
-            activeSourceFile,
-            errLog,
-            object : AiAutoFixRunner.Callback {
-                override fun onProgress(
-                    attempt: Int,
-                    maxAttempts: Int,
-                    slotName: String,
-                    statusMessage: String,
-                    checklistSteps: MutableList<String>,
-                    activeStepIndex: Int
-                ) {
-                    fixStatus = "$statusMessage ($slotName)"
-                    fixSteps = checklistSteps.toList()
-                    fixActiveIdx = activeStepIndex
-                }
-
-                override fun onSuccess(
-                    filePath: String,
-                    summary: String,
-                    previousContent: String,
-                    newContent: String,
-                    slotUsed: String,
-                    attemptsUsed: Int
-                ) {
-                    fixRunning = false
-                    fixDone = true
-                    fixFailed = false
-                    fixStatus = "Fixed ($attemptsUsed/3)"
-                    fixSummary = "$filePath updated by $slotUsed: $summary"
-                    fixCanUndo = container.aiAutoFixRunner.canUndo()
-                }
-
-                override fun onFailure(lastError: String, attemptsUsed: Int) {
-                    fixRunning = false
-                    fixDone = false
-                    fixFailed = true
-                    fixStatus = "Failed ($attemptsUsed/3)"
-                    fixSummary = lastError
-                    fixCanUndo = container.aiAutoFixRunner.canUndo()
-                }
-            }
-        )
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
@@ -1312,102 +1515,26 @@ fun TerminalScreen(
     val container = LocalAppContainer.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tabs by container.terminalManager.tabs.collectAsState()
-    val activeTabId by container.terminalManager.activeTabId.collectAsState()
-    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val activeSettings by container.settingsStore.settings.collectAsState(initial = com.donzyx.ide.core.data.datastore.AppSettings())
     val activeProject = remember(allProjects, activeSettings.activeProjectId) {
         allProjects.firstOrNull { it.id == activeSettings.activeProjectId } ?: allProjects.firstOrNull()
     }
+
+    // Bind separate isolated terminal workspace per project!
+    LaunchedEffect(activeProject?.id, activeProject?.rootPath) {
+        container.terminalManager.bindProject(activeProject?.id, activeProject?.let { File(it.rootPath) })
+    }
+
+    val tabs by container.terminalManager.tabs.collectAsState()
+    val activeTabId by container.terminalManager.activeTabId.collectAsState()
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
     var input by remember { mutableStateOf("") }
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
-    var historyCursor by remember(activeTabId) { mutableIntStateOf(-1) }
-    val listState = rememberLazyListState()
-
-    var fixRunning by remember { mutableStateOf(false) }
-    var fixDone by remember { mutableStateOf(false) }
-    var fixFailed by remember { mutableStateOf(false) }
-    var fixStatus by remember { mutableStateOf("") }
-    var fixSteps by remember { mutableStateOf<List<String>>(emptyList()) }
-    var fixActiveIdx by remember { mutableIntStateOf(0) }
-    var fixSummary by remember { mutableStateOf("") }
-    var fixCanUndo by remember { mutableStateOf(container.aiAutoFixRunner.canUndo()) }
-    var proRunning by remember { mutableStateOf(false) }
-    var proBadge by remember { mutableStateOf("APP") }
-    var proPhase by remember { mutableStateOf("") }
-    var proSlot by remember { mutableStateOf("") }
-    var proDetail by remember { mutableStateOf("") }
-    var proDiffs by remember { mutableStateOf<List<VisualDiffBuilder.FileDiff>?>(null) }
-    var proNotes by remember { mutableStateOf<List<String>>(emptyList()) }
-
-    fun triggerTerminalAutoFix() {
-        val proj = activeProject ?: return
-        val target = proj.entryFile.ifBlank { "main.py" }
-        val errLog = container.terminalManager.buildAiErrorContext(activeTab.id)
-        if (container.proModeLockManager.canRunProMode()) {
-            proRunning = true
-            proBadge = com.donzyx.ide.engine.ai.pro.ProjectTypeDetector.detect(File(proj.rootPath)).shortBadge()
-            proPhase = "Auto-Fix 1/5"
-            proSlot = "Deep Debugger"
-            proDetail = "Analyzing build/runtime error..."
-            container.proAgenticRunner.runDualTargetAutoFix(
-                proj.id, File(proj.rootPath), target, errLog,
-                object : ProAgenticRunner.AgentCallback {
-                    override fun onProgress(targetBadge: String, phase: String, activeSlot: String, detail: String) {
-                        proBadge = targetBadge; proPhase = phase; proSlot = activeSlot; proDetail = detail
-                    }
-                    override fun onDiffReady(diffs: MutableList<VisualDiffBuilder.FileDiff>, checkpointId: String, reviewNotes: MutableList<String>, autoApplied: Boolean) {
-                        proRunning = false
-                        if (autoApplied) {
-                            onToast("Pro Mode auto-applied fix (${diffs.size} file)", false)
-                        } else {
-                            proNotes = reviewNotes.toList()
-                            proDiffs = diffs.toList()
-                        }
-                    }
-                    override fun onBlocked(reason: String) {
-                        proRunning = false; onToast(reason, true)
-                    }
-                    override fun onError(message: String, restoreCheckpointId: String) {
-                        proRunning = false; onToast(message, true)
-                    }
-                }
-            )
-            return
-        }
-        fixRunning = true; fixDone = false; fixFailed = false; fixSummary = ""; fixStatus = "Starting..."
-        container.aiAutoFixRunner.runAutoFixFromLog(
-            File(proj.rootPath),
-            target,
-            errLog,
-            object : AiAutoFixRunner.Callback {
-                override fun onProgress(attempt: Int, maxAttempts: Int, slotName: String, statusMessage: String, checklistSteps: MutableList<String>, activeStepIndex: Int) {
-                    fixStatus = "$statusMessage ($slotName)"
-                    fixSteps = checklistSteps.toList()
-                    fixActiveIdx = activeStepIndex
-                }
-                override fun onSuccess(filePath: String, summary: String, previousContent: String, newContent: String, slotUsed: String, attemptsUsed: Int) {
-                    fixRunning = false; fixDone = true; fixFailed = false
-                    fixStatus = "Fixed ($attemptsUsed/3)"
-                    fixSummary = "$filePath updated by $slotUsed: $summary"
-                    fixCanUndo = container.aiAutoFixRunner.canUndo()
-                    onToast("Quality Auto-Fix applied to $filePath", false)
-                }
-                override fun onFailure(lastError: String, attemptsUsed: Int) {
-                    fixRunning = false; fixDone = false; fixFailed = true
-                    fixStatus = "Failed ($attemptsUsed/3)"
-                    fixSummary = lastError
-                    fixCanUndo = container.aiAutoFixRunner.canUndo()
-                    onToast("Auto-Fix failed: $lastError", true)
-                }
-            }
-        )
-    }
-
-    LaunchedEffect(activeTab.lines.size, activeTabId) {
-        if (activeTab.lines.isNotEmpty()) listState.animateScrollToItem(activeTab.lines.size - 1)
-    }
+    var historyCursor by remember(activeTabId, activeProject?.id) { mutableIntStateOf(-1) }
+    var showProjectSwitcher by remember { mutableStateOf(false) }
 
     fun submitCommand() {
         val raw = input
@@ -1427,8 +1554,42 @@ fun TerminalScreen(
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
             title = "${activeTab.distroName}:${activeTab.displayPath}",
-            subtitle = if (activeTab.running) "${activeTab.runningStatusLabel.ifBlank { "Running..." }} • stdin ready" else "Termux shell • ${activeTab.title}",
+            subtitle = if (activeTab.running) {
+                "${activeProject?.name ?: "Global"} • ${activeTab.runningStatusLabel.ifBlank { "Running..." }}"
+            } else {
+                "Project Terminal: ${activeProject?.name ?: "Global Workspace"} • ${activeTab.title}"
+            },
             actions = {
+                if (allProjects.size > 1) {
+                    Box {
+                        IconButton(onClick = { showProjectSwitcher = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Folder, contentDescription = "Switch Project Terminal", tint = c.accent, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showProjectSwitcher,
+                            onDismissRequest = { showProjectSwitcher = false }
+                        ) {
+                            allProjects.forEach { proj ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (proj.id == activeProject?.id) "• ${proj.name} (active)" else proj.name,
+                                            fontWeight = if (proj.id == activeProject?.id) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        showProjectSwitcher = false
+                                        scope.launch {
+                                            container.settingsStore.setActiveProject(proj.id)
+                                            container.terminalManager.bindProject(proj.id, File(proj.rootPath))
+                                            onToast("Switched to ${proj.name} terminal", false)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
                 IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.ZoomOut, contentDescription = "Smaller text", tint = c.textSecondary, modifier = Modifier.size(18.dp))
                 }
@@ -1444,7 +1605,6 @@ fun TerminalScreen(
             }
         )
 
-        // Termux-style tab strip with close button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1497,7 +1657,6 @@ fun TerminalScreen(
             )
         }
 
-        // Pure jet-black Termux terminal viewport with inline blinking `$ █` prompt, loading spinner & side Ask AI button
         TermuxViewport(
             lines = activeTab.lines,
             running = activeTab.running,
@@ -1517,58 +1676,7 @@ fun TerminalScreen(
                 .padding(horizontal = DonzyxSpacing.md)
         )
 
-        if (proRunning) {
-            Box(modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)) {
-                ProModeProgressBar(
-                    targetBadge = proBadge,
-                    phase = proPhase,
-                    activeSlot = proSlot,
-                    detail = proDetail,
-                    onStop = { container.proAgenticRunner.cancel() }
-                )
-            }
-        }
-        if (fixRunning || fixDone || fixFailed) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                TaskChecklistCard(
-                    title = "Quality Auto-Fix • ${activeProject?.entryFile.orEmpty().ifBlank { "project" }}",
-                    steps = fixSteps.ifEmpty {
-                        listOf(
-                            "Inject project context & RAG snippets",
-                            "Generate complete file (Attempt 1/3)",
-                            "Validate Quality Gate (<file_edit> & no TODOs)",
-                            "Apply safe edit & save Undo snapshot"
-                        )
-                    },
-                    activeStepIndex = fixActiveIdx,
-                    failed = fixFailed,
-                    completed = fixDone,
-                    statusDetail = fixStatus
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (fixSummary.isNotBlank()) {
-                        Text(fixSummary, style = MaterialTheme.typography.labelSmall, color = if (fixFailed) c.error else c.success, modifier = Modifier.weight(1f))
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                    if (fixCanUndo) {
-                        TextButton(onClick = {
-                            if (container.aiAutoFixRunner.undoLastEdit()) {
-                                fixCanUndo = false; fixDone = false
-                                onToast("Reverted last Auto-Fix edit", false)
-                            }
-                        }) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Undo")
-                        }
-                    }
-                }
-            }
-        } else if (activeTab.lastExitCode != null && activeTab.lastExitCode != 0 && activeProject != null) {
+        if (activeTab.lastExitCode != null && activeTab.lastExitCode != 0 && activeProject != null) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 4.dp),
                 horizontalArrangement = Arrangement.End
@@ -1585,7 +1693,6 @@ fun TerminalScreen(
             }
         }
 
-        // Authentic Termux Extra-Keys Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1640,22 +1747,5 @@ fun TerminalScreen(
         }
 
         DonzyxBottomNav(currentRoute = Routes.TERMINAL, onNavigate = onNavigate)
-    }
-    proDiffs?.let { diffs ->
-        ProDiffPreviewSheet(
-            diffs = diffs,
-            reviewNotes = proNotes,
-            onApply = { chosen ->
-                val proj = activeProject
-                if (proj != null && chosen.isNotEmpty()) {
-                    runCatching {
-                        container.proAgenticRunner.applySelectedDiffs(File(proj.rootPath), chosen)
-                        onToast("Applied ${chosen.size} Pro Mode fix(es)", false)
-                    }.onFailure { err -> onToast("Apply failed: ${err.message}", true) }
-                }
-                proDiffs = null
-            },
-            onDismiss = { proDiffs = null }
-        )
     }
 }
