@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +60,7 @@ import com.donzyx.ide.core.ui.components.DonzyxCard
 import com.donzyx.ide.core.ui.theme.DonzyxRadii
 import com.donzyx.ide.core.ui.theme.DonzyxSpacing
 import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
+import org.json.JSONObject
 
 @Composable
 fun TaskChecklistCard(
@@ -129,14 +131,55 @@ fun TaskChecklistCard(
 
 private sealed interface OutputBlock {
     data class Thinking(val text: String, val inProgress: Boolean) : OutputBlock
+    data class StatusPill(val state: String, val label: String, val progress: Int) : OutputBlock
+    data class TaskBox(
+        val title: String,
+        val mode: String,
+        val workspace: String,
+        val items: List<Pair<Boolean, String>>
+    ) : OutputBlock
+    data class AuditReport(
+        val overallStatus: String,
+        val cycles: String,
+        val filesModified: List<String>,
+        val checks: List<String>,
+        val notes: String,
+        val nextStep: String
+    ) : OutputBlock
     data class Summary(val text: String) : OutputBlock
     data class CodeCard(val label: String, val code: String, val isFileEdit: Boolean) : OutputBlock
     data class TextBlock(val text: String) : OutputBlock
 }
 
+internal fun parseTaskBoxBody(rawBody: String): Triple<String, String, List<Pair<Boolean, String>>> {
+    var title = "Task Checklist"
+    var mode = ""
+    val items = mutableListOf<Pair<Boolean, String>>()
+    rawBody.lines().forEach { line ->
+        val t = line.trim()
+        when {
+            t.startsWith("Title:", true) -> title = t.substringAfter(':').trim().ifEmpty { title }
+            t.startsWith("Mode:", true) -> mode = t.substringAfter(':').trim()
+            t.startsWith("- [x]", true) || t.startsWith("* [x]", true) -> items.add(true to t.substring(5).trim())
+            t.startsWith("- [ ]") || t.startsWith("* [ ]") -> items.add(false to t.substring(5).trim())
+        }
+    }
+    return Triple(title, mode, items)
+}
+
+internal fun parseAuditReportStatus(rawBody: String): String {
+    val line = rawBody.lines().firstOrNull { it.trim().startsWith("Overall Status:", true) }
+    val value = line?.substringAfter(':')?.trim()?.uppercase().orEmpty()
+    return when {
+        value.contains("FAIL") -> "FAILED"
+        value.contains("WARN") -> "PASSED_WITH_WARNINGS"
+        else -> "PASSED"
+    }
+}
+
 private fun parseOutputBlocks(raw: String, externalThinking: String = ""): List<OutputBlock> {
     val blocks = mutableListOf<OutputBlock>()
-    var working = raw
+    val working = raw
 
     // Handle live streaming unclosed <thinking> or <think> block gracefully
     val openMatch = Regex("""<(thinking|think)>""", RegexOption.IGNORE_CASE).find(working)
@@ -153,7 +196,7 @@ private fun parseOutputBlocks(raw: String, externalThinking: String = ""): List<
     }
 
     val tokenRegex = Regex(
-        """<(?:thinking|think)>([\s\S]*?)</(?:thinking|think)>|<file_edit\s+path=["']([^"']+)["']\s*>([\s\S]*?)</file_edit>|<summary>([\s\S]*?)</summary>|```([a-zA-Z0-9_+.-]*)\r?\n([\s\S]*?)```""",
+        """<(?:thinking|think)>([\s\S]*?)</(?:thinking|think)>|\[STATUS\]\s*(\{[^\r\n]+\})|\[TASK_BOX\]([\s\S]*?)\[/TASK_BOX\]|\[AUDIT_REPORT\]([\s\S]*?)\[/AUDIT_REPORT\]|<file_edit\s+path=["']([^"']+)["']\s*>([\s\S]*?)</file_edit>|<summary>([\s\S]*?)</summary>|```([a-zA-Z0-9_+.-]*)\r?\n([\s\S]*?)```""",
         RegexOption.IGNORE_CASE
     )
     var hasInlineThinking = false
@@ -172,20 +215,71 @@ private fun parseOutputBlocks(raw: String, externalThinking: String = ""): List<
                 }
             }
             match.groups[2] != null -> {
-                val path = match.groupValues[2].trim()
-                val code = match.groupValues[3]
+                val jsonStr = match.groupValues[2].trim()
+                runCatching {
+                    val obj = JSONObject(jsonStr)
+                    blocks.add(
+                        OutputBlock.StatusPill(
+                            state = obj.optString("state", "executing"),
+                            label = obj.optString("label", "Working..."),
+                            progress = obj.optInt("progress", 0).coerceIn(0, 100)
+                        )
+                    )
+                }
+            }
+            match.groups[3] != null -> {
+                val body = match.groupValues[3]
+                val (title, mode, items) = parseTaskBoxBody(body)
+                val ws = body.lines()
+                    .firstOrNull { it.trim().startsWith("Workspace:", true) }
+                    ?.substringAfter(':')?.trim().orEmpty()
+                blocks.add(OutputBlock.TaskBox(title, mode, ws, items))
+            }
+            match.groups[4] != null -> {
+                val body = match.groupValues[4]
+                val status = parseAuditReportStatus(body)
+                val cycles = body.lines()
+                    .firstOrNull { it.trim().startsWith("Verification Cycles:", true) }
+                    ?.substringAfter(':')?.trim().orEmpty()
+                val filesMod = mutableListOf<String>()
+                val checks = mutableListOf<String>()
+                var section = ""
+                var notes = ""
+                var nextStep = ""
+                body.lines().forEach { l ->
+                    val t = l.trim()
+                    when {
+                        t.startsWith("Files Modified:", true) -> section = "files"
+                        t.startsWith("Checks Run:", true) -> section = "checks"
+                        t.startsWith("Notes / Residual Risks:", true) -> {
+                            section = ""
+                            notes = t.substringAfter(':').trim()
+                        }
+                        t.startsWith("Recommended Next Step:", true) -> {
+                            section = ""
+                            nextStep = t.substringAfter(':').trim()
+                        }
+                        t.startsWith("- ") && section == "files" -> filesMod.add(t.substring(2).trim())
+                        t.startsWith("- ") && section == "checks" -> checks.add(t.substring(2).trim())
+                    }
+                }
+                blocks.add(OutputBlock.AuditReport(status, cycles, filesMod, checks, notes, nextStep))
+            }
+            match.groups[5] != null -> {
+                val path = match.groupValues[5].trim()
+                val code = match.groupValues[6]
                     .replace(Regex("""^\s*```[a-zA-Z0-9_+.-]*\s*\r?\n"""), "")
                     .replace(Regex("""\r?\n\s*```\s*$"""), "")
                     .trim()
                 blocks.add(OutputBlock.CodeCard(path, code, isFileEdit = true))
             }
-            match.groups[4] != null -> {
-                val s = match.groupValues[4].trim()
+            match.groups[7] != null -> {
+                val s = match.groupValues[7].trim()
                 if (s.isNotEmpty()) blocks.add(OutputBlock.Summary(s))
             }
             else -> {
-                val lang = match.groupValues[5].ifBlank { "code" }
-                val code = match.groupValues[6].trim()
+                val lang = match.groupValues[8].ifBlank { "code" }
+                val code = match.groupValues[9].trim()
                 blocks.add(OutputBlock.CodeCard(lang, code, isFileEdit = false))
             }
         }
@@ -259,6 +353,172 @@ fun FormattedAiMessage(
                                     color = c.textSecondary,
                                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+                is OutputBlock.StatusPill -> {
+                    val isDone = block.progress >= 100 || block.state.equals("completed", true)
+                    val accent = when {
+                        isDone -> c.success
+                        block.state.equals("verifying", true) -> c.info
+                        block.state.equals("analyzing", true) -> c.warning
+                        else -> c.accent
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accent.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isDone) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+                                } else {
+                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = accent)
+                                }
+                                Text(
+                                    text = block.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${block.progress}%",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { block.progress / 100f },
+                                color = accent,
+                                trackColor = c.borderSubtle,
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                            )
+                        }
+                    }
+                }
+                is OutputBlock.TaskBox -> {
+                    val doneCount = block.items.count { it.first }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.surface,
+                        border = BorderStroke(1.dp, c.accent.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = block.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (block.mode.isNotBlank()) {
+                                    DonzyxBadge(block.mode.uppercase(), color = c.accent)
+                                }
+                                if (block.items.isNotEmpty()) {
+                                    DonzyxBadge("$doneCount/${block.items.size}", color = if (doneCount == block.items.size) c.success else c.info)
+                                }
+                            }
+                            if (block.workspace.isNotBlank()) {
+                                Text(
+                                    text = block.workspace,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textMuted,
+                                    maxLines = 1
+                                )
+                            }
+                            block.items.forEach { (done, text) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (done) c.success else c.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (done) c.textSecondary else c.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                is OutputBlock.AuditReport -> {
+                    val statusColor = when (block.overallStatus) {
+                        "FAILED" -> c.error
+                        "PASSED_WITH_WARNINGS" -> c.warning
+                        else -> c.success
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = c.surface,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(
+                                    imageVector = if (block.overallStatus == "FAILED") Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Audit Report",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = c.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (block.cycles.isNotBlank()) {
+                                    DonzyxBadge("Cycles ${block.cycles}", color = c.info)
+                                }
+                                DonzyxBadge(block.overallStatus, color = statusColor)
+                            }
+                            if (block.filesModified.isNotEmpty()) {
+                                Text("Files Modified", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary)
+                                block.filesModified.forEach { f ->
+                                    Text("• $f", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary)
+                                }
+                            }
+                            if (block.checks.isNotEmpty()) {
+                                Text("Checks Run", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary)
+                                block.checks.forEach { chk ->
+                                    val failed = chk.contains("[FAIL]", true)
+                                    Text(
+                                        text = chk,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (failed) c.error else c.success
+                                    )
+                                }
+                            }
+                            if (block.notes.isNotBlank()) {
+                                Text("Notes: ${block.notes}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                            }
+                            if (block.nextStep.isNotBlank()) {
+                                Text("Next Step: ${block.nextStep}", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
                             }
                         }
                     }

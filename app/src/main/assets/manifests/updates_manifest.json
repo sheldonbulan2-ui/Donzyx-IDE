@@ -1,13 +1,12 @@
 {
-  "latestVersion": "3.0.2-stable",
-  "latestVersionCode": 1132,
+  "latestVersion": "3.1.0-stable",
+  "latestVersionCode": 1133,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-25",
-  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.0.2-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.1.0-release.apk",
   "changelog": [
-    "AI Chat: choose between any Project Folder OR 'No Project (General Chat)' with separate isolated chat histories for both",
-    "AI Chat + Phone Control unified: toggle 'Phone' right inside the AI Chat composer, tap '+ -> Phone Control', or type /phone <task> to launch real phone actions directly from chat",
-    "Smarter Phone Control Agent: added search_web, search_youtube, open_url, type_and_submit (tap + type + Enter in 1 step), named key events, and rolling RECENT_HISTORY memory so it executes multi-step searches instead of only opening apps",
-    "Redesigned Floating Phone Control Orb: sleek custom vector AI sparkle orb with live status dot, obsidian pill action bar, and inline Ask command input"
+    "DONZYX Autonomous Engineering Agent Protocol: embedded Antigravity/OpenCode/Claude Code style workflow into AiAgentOrchestrator with mandatory workspace inspection, <thinking>, [STATUS] progress bars, [TASK_BOX] checklists, complete <file_edit> multi-file writes, and formal [AUDIT_REPORT] cards",
+    "Native Compose UI renderers in AiOutputComponents for [STATUS] animated progress pills, [TASK_BOX] live checklist cards, and [AUDIT_REPORT] verification cards with PASS/FAIL checks and residual risk notes",
+    "Includes all v3.0.2 upgrades: Project vs No Project (General Chat), Phone Control inside AI Chat, smarter search_web/search_youtube/type_and_submit agent with rolling memory, and sleek floating AI sparkle orb"
   ]
 }

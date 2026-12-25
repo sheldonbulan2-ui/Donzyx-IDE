@@ -6,6 +6,8 @@ import com.donzyx.ide.engine.db.SqlResult
 import com.donzyx.ide.engine.db.SqliteInspector
 import com.donzyx.ide.engine.terminal.PtySessionManager
 import com.donzyx.ide.engine.terminal.TerminalLineKind
+import com.donzyx.ide.features.agent.parseAuditReportStatus
+import com.donzyx.ide.features.agent.parseTaskBoxBody
 import com.donzyx.ide.features.editor.EditorSessionManager
 import com.donzyx.ide.features.runtime.discoverProjectApks
 import org.junit.Assert.assertEquals
@@ -195,5 +197,37 @@ class V3OverhaulUnitTest {
             root.deleteRecursively()
             out.deleteRecursively()
         }
+    }
+
+    @Test
+    fun donzyxProtocol_parsesTaskBoxAuditReportAndSystemPrompt() {
+        val sysPrompt = AiAgentOrchestrator.buildDeepThinkingSystemPrompt(
+            projectName = "demo-web",
+            stack = "WEB",
+            projectRoot = null,
+            entryFile = null
+        )
+        assertTrue(sysPrompt.contains("[TASK_BOX]"))
+        assertTrue(sysPrompt.contains("[AUDIT_REPORT]"))
+        assertTrue(sysPrompt.contains("[STATUS]"))
+
+        val (title, mode, items) = parseTaskBoxBody(
+            """
+            Title: Build login flow
+            Mode: Edit
+            Checklist:
+            - [x] Read auth files
+            - [ ] Run php -l
+            """.trimIndent()
+        )
+        assertEquals("Build login flow", title)
+        assertEquals("Edit", mode)
+        assertEquals(2, items.size)
+        assertTrue(items[0].first)
+        assertFalse(items[1].first)
+
+        assertEquals("PASSED_WITH_WARNINGS", parseAuditReportStatus("Overall Status: PASSED_WITH_WARNINGS"))
+        assertEquals("FAILED", parseAuditReportStatus("Overall Status: FAILED"))
+        assertEquals("PASSED", parseAuditReportStatus("Overall Status: PASSED"))
     }
 }
