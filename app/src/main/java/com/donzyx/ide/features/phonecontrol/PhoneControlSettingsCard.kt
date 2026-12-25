@@ -204,10 +204,11 @@ fun PhoneControlScreen(
                             )
                             Text(
                                 text = when {
-                                    !pcEnabled -> "Turn on to enable floating bubble & screen actions"
-                                    !overlayOk -> "Grant 'Display over other apps' below to launch bubble"
-                                    shizukuReady -> "Ready • Ephemeral RAM-only screen & voice control"
-                                    else -> "Connect Shizuku below for instant hardware touches"
+                                    !pcEnabled -> "Turn on to command your phone directly from AI Chat"
+                                    !overlayOk -> "Grant 'Display over other apps' below for visual HUD"
+                                    shizukuReady -> "Active in AI Chat • Shizuku hardware touches ready"
+                                    shizukuSnap.accessibilityActive -> "Active in AI Chat • Accessibility control ready"
+                                    else -> "Connect Shizuku or enable Accessibility below"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.textSecondary
@@ -231,16 +232,15 @@ fun PhoneControlScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             DonzyxButton(
-                                text = "Launch Floating Bubble",
+                                text = "Command in AI Chat",
                                 leadingIcon = Icons.Rounded.PlayArrow,
-                                enabled = overlayOk,
                                 onClick = {
                                     if (customProviders.none { it.enabled }) {
                                         onToast("Add your AI API key first", true)
                                         onNavigate(Routes.API_KEYS)
                                     } else {
-                                        PhoneControlForegroundService.startSession(context, null)
-                                        onToast("Floating control bubble active", false)
+                                        onToast("Phone Control is active — type any command in AI Chat!", false)
+                                        onNavigate(Routes.AI_CHAT)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)

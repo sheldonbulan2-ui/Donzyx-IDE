@@ -54,7 +54,10 @@ public class VisualAssistanceOverlay extends View {
         hudBgPaint.setStyle(Paint.Style.FILL);
         hudBorderPaint.setStyle(Paint.Style.STROKE);
         hudBorderPaint.setStrokeWidth(2.5f);
-        hudTextPaint.setTextSize(34f);
+        float scaledPx = android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, 13f, context.getResources().getDisplayMetrics()
+        );
+        hudTextPaint.setTextSize(scaledPx);
         hudTextPaint.setFakeBoldText(true);
     }
 

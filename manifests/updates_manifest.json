@@ -1,12 +1,13 @@
 {
-  "latestVersion": "3.1.0-stable",
-  "latestVersionCode": 1133,
+  "latestVersion": "3.2.0-stable",
+  "latestVersionCode": 1134,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-25",
-  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.1.0-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.2.0-release.apk",
   "changelog": [
-    "DONZYX Autonomous Engineering Agent Protocol: embedded Antigravity/OpenCode/Claude Code style workflow into AiAgentOrchestrator with mandatory workspace inspection, <thinking>, [STATUS] progress bars, [TASK_BOX] checklists, complete <file_edit> multi-file writes, and formal [AUDIT_REPORT] cards",
-    "Native Compose UI renderers in AiOutputComponents for [STATUS] animated progress pills, [TASK_BOX] live checklist cards, and [AUDIT_REPORT] verification cards with PASS/FAIL checks and residual risk notes",
-    "Includes all v3.0.2 upgrades: Project vs No Project (General Chat), Phone Control inside AI Chat, smarter search_web/search_youtube/type_and_submit agent with rolling memory, and sleek floating AI sparkle orb"
+    "Zero-clutter Phone Control driven directly from AI Chat: removed floating icon & composer Phone button; when Phone Control is enabled, commands in AI Chat (play media/YouTube, search, inspect screen, settings, alarms, taps, scrolls) run automatically with live progress & completion report in chat",
+    "Fixed AI Chat bugs & upgraded full-stack quality: casual greetings like 'hi' no longer trigger code/task boxes, eliminated duplicate Task Boxes during streaming, raised output budget to 12K tokens, and enforced complete multi-file generation with Full 3NF Normalized Database schemas (PRIMARY/FOREIGN KEYs, junction tables, constraints & seed data)",
+    "Standalone Real Python & C/C++ Compilers (RealCompilerEngine): completely separated from Terminal with live compile/run timing, parsed error diagnostics, interactive stdin, and Ask AI Fix; cleaned up Terminal into a pure Termux-like Linux bash shell",
+    "Fixed On-Device APK Builder with clean shell execution, automatic res/values/strings.xml generation, live embedded Build Console, and smarter SafetyGuard + Accessibility ACTION_IME_ENTER"
   ]
 }

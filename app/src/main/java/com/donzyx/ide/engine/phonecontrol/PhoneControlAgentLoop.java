@@ -2,7 +2,12 @@ package com.donzyx.ide.engine.phonecontrol;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.provider.AlarmClock;
+import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.KeyEvent;
 
 import com.donzyx.ide.engine.ai.pipeline.MultiProtocolAiClient;
@@ -17,7 +22,10 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -29,7 +37,14 @@ import okhttp3.OkHttpClient;
 /**
  * Real-time Phone Control vision + UI-tree automation loop.
  * Uses the user's configured BYOK API key provider directly.
- * Enforces ZERO retention: clears ephemeral screenshot Base64 and UI tree buffers immediately after each step.
+ * Features:
+ * - Installed launcher app discovery (exact package names)
+ * - Stuck-screen detection with anti-loop escalation hint
+ * - Adaptive settle wait after launches/searches
+ * - Direct Android Intents (search_web, search_youtube, open_url, open_settings, set_alarm, set_timer, copy_text)
+ * - Malformed JSON retry feedback
+ * - Live SessionListener for AI Chat status bar & completion summary posting
+ * - Strict ZERO retention: ephemeral screenshots and UI trees live only in RAM.
  */
 public class PhoneControlAgentLoop {
     private static final int MAX_STEPS = 20;
@@ -50,6 +65,11 @@ public class PhoneControlAgentLoop {
 
     public interface VisionProviderResolver {
         VisionProviderConfig resolve() throws Exception;
+    }
+
+    public interface SessionListener {
+        void onStateChanged(boolean running, String statusText);
+        void onSessionFinished(String goal, String summary, boolean success);
     }
 
     public static class ParsedAction {
@@ -112,6 +132,9 @@ public class PhoneControlAgentLoop {
     private final VoiceTextControlManager voiceTextManager;
     private final PhoneControlOverlayManager overlayManager;
     private volatile VisionProviderResolver providerResolver;
+    private volatile SessionListener sessionListener;
+    private volatile String cachedInstalledApps = "";
+    private volatile long installedAppsCachedAtMs = 0L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -140,6 +163,10 @@ public class PhoneControlAgentLoop {
         this.providerResolver = resolver;
     }
 
+    public void setSessionListener(SessionListener listener) {
+        this.sessionListener = listener;
+    }
+
     public boolean isRunning() {
         return running.get();
     }
@@ -152,7 +179,9 @@ public class PhoneControlAgentLoop {
         paused.set(wantPaused);
         overlayManager.setGlowState(wantPaused ? EdgeGlowOverlayView.GlowState.PAUSED : EdgeGlowOverlayView.GlowState.ACTIVE);
         if (wantPaused) {
-            overlayManager.showHudAndHighlight("Paused • User Takeover Active", null);
+            emitStatus(true, "Paused • User Takeover Active");
+        } else {
+            emitStatus(true, "Resumed Phone Control");
         }
     }
 
@@ -164,11 +193,12 @@ public class PhoneControlAgentLoop {
         voiceTextManager.clearQueue();
         captureManager.releaseProjectionSession();
         overlayManager.hideAll();
+        notifyState(false, "");
     }
 
     public void startGoal(String initialGoal) {
         if (!themePrefs.isPhoneControlEnabled()) {
-            overlayManager.showHudAndHighlight("Phone Control is turned OFF.", null);
+            emitStatus(false, "Phone Control is turned OFF.");
             return;
         }
         stopRequested.set(false);
@@ -180,11 +210,40 @@ public class PhoneControlAgentLoop {
         executor.execute(() -> runLoop(initialGoal != null ? initialGoal.trim() : ""));
     }
 
+    private void emitStatus(boolean isRun, String text) {
+        if (isRun) {
+            overlayManager.showHudAndHighlight(text, null);
+        }
+        notifyState(isRun, text);
+    }
+
+    private void notifyState(boolean isRun, String text) {
+        SessionListener l = this.sessionListener;
+        if (l != null) {
+            try { l.onStateChanged(isRun, text); } catch (Exception ignored) {}
+        }
+    }
+
+    private void notifyFinished(String goal, String summary, boolean success) {
+        SessionListener l = this.sessionListener;
+        if (l != null) {
+            try { l.onSessionFinished(goal, summary, success); } catch (Exception ignored) {}
+        }
+    }
+
     private void runLoop(String initialGoal) {
         String activeGoal = initialGoal;
         String systemPrompt = readAsset("phone_control_prompt.txt");
+        String installedApps = getInstalledAppsSummary();
         Deque<String> recentHistory = new ArrayDeque<>();
+        int lastScreenHash = 0;
+        int stuckCount = 0;
+        String pendingParseError = "";
+        String finalSummary = "Reached step limit without final confirmation.";
+        boolean succeeded = false;
+
         overlayManager.setGlowState(EdgeGlowOverlayView.GlowState.ACTIVE);
+        notifyState(true, "Starting: " + activeGoal);
 
         try {
             for (int step = 1; step <= MAX_STEPS && !stopRequested.get(); step++) {
@@ -192,22 +251,58 @@ public class PhoneControlAgentLoop {
                 if (steer != null && !steer.isEmpty()) {
                     activeGoal = steer;
                     recentHistory.clear();
-                    overlayManager.showHudAndHighlight("Steering: " + steer, null);
+                    stuckCount = 0;
+                    pendingParseError = "";
+                    emitStatus(true, "Steering: " + steer);
                 }
 
                 while (paused.get() && !stopRequested.get()) {
                     Thread.sleep(200L);
                 }
-                if (stopRequested.get()) break;
+                if (stopRequested.get()) {
+                    finalSummary = "Stopped by user.";
+                    break;
+                }
 
-                overlayManager.showHudAndHighlight("Step " + step + "/" + MAX_STEPS + ": Observing screen...", null);
+                emitStatus(true, "Step " + step + "/" + MAX_STEPS + ": Observing screen...");
                 ScreenVisionCaptureManager.ScreenSnapshot snap = captureManager.captureEphemeral();
+                String activePkg = "";
+                PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+                if (acc != null) {
+                    activePkg = acc.getActivePackageName();
+                }
+
+                int curHash = (activePkg + "|" + snap.uiTreeJson).hashCode();
+                if (step > 1 && curHash == lastScreenHash) {
+                    stuckCount++;
+                } else {
+                    stuckCount = 0;
+                }
+                lastScreenHash = curHash;
+
+                long settleMs = 650L;
                 try {
-                    String rawReply = callVisionProvider(systemPrompt, activeGoal, snap, recentHistory);
+                    String stuckWarning = stuckCount >= 2
+                            ? "Screen did not change after the last " + stuckCount + " action(s). Try a completely different action (scroll, press back, direct search_web/search_youtube/open_settings intent, or tap another element)."
+                            : "";
+
+                    String rawReply = callVisionProvider(
+                            systemPrompt,
+                            activeGoal,
+                            snap,
+                            activePkg,
+                            installedApps,
+                            recentHistory,
+                            stuckWarning,
+                            pendingParseError
+                    );
+                    pendingParseError = "";
+
                     ParsedAction parsed = parseActionJson(rawReply);
                     if (parsed == null) {
-                        overlayManager.showHudAndHighlight("Could not parse AI action; retrying...", null);
-                        Thread.sleep(500L);
+                        pendingParseError = "Previous reply was NOT a valid single JSON object matching the schema. Reply with ONLY raw JSON.";
+                        emitStatus(true, "Invalid action format; retrying...");
+                        Thread.sleep(450L);
                         continue;
                     }
 
@@ -221,19 +316,22 @@ public class PhoneControlAgentLoop {
                     );
                     if (check.requiresConfirmation && themePrefs.isConfirmSensitiveActions()) {
                         overlayManager.showHudAndHighlight("Waiting for Safety Confirmation", parsed.highlightBounds);
+                        notifyState(true, "Waiting for confirmation: " + check.reason);
                         boolean approved = awaitUserConfirmation(check.reason, parsed.type + " " + parsed.hudText);
                         if (!approved || stopRequested.get()) {
+                            finalSummary = "Cancelled at safety confirmation: " + check.reason;
                             stopImmediately();
                             break;
                         }
                     }
 
-                    overlayManager.showHudAndHighlight(
-                            parsed.hudText.isEmpty() ? ("Step " + step + ": " + parsed.type) : parsed.hudText,
-                            parsed.highlightBounds
-                    );
+                    String label = parsed.hudText.isEmpty() ? ("Step " + step + ": " + parsed.type) : parsed.hudText;
+                    overlayManager.showHudAndHighlight(label, parsed.highlightBounds);
+                    notifyState(true, label);
 
                     boolean done = executeAction(parsed);
+                    settleMs = computeSettleDelayMs(parsed.type);
+
                     String histEntry = "Step " + step + ": " + parsed.type +
                             (parsed.packageName.isEmpty() ? "" : " pkg=" + parsed.packageName) +
                             (parsed.text.isEmpty() ? "" : " text=\"" + parsed.text + "\"") +
@@ -242,7 +340,9 @@ public class PhoneControlAgentLoop {
                     while (recentHistory.size() > 6) recentHistory.removeFirst();
 
                     if (done) {
-                        overlayManager.showHudAndHighlight(parsed.message.isEmpty() ? "Task completed." : parsed.message, null);
+                        finalSummary = parsed.message.isEmpty() ? "Task completed." : parsed.message;
+                        succeeded = true;
+                        emitStatus(true, finalSummary);
                         Thread.sleep(900L);
                         break;
                     }
@@ -250,12 +350,37 @@ public class PhoneControlAgentLoop {
                     snap.clear();
                 }
 
-                Thread.sleep(650L);
+                Thread.sleep(settleMs);
             }
         } catch (Exception err) {
-            overlayManager.showHudAndHighlight("Phone Control error: " + err.getMessage(), null);
+            finalSummary = "Phone Control error: " + err.getMessage();
+            succeeded = false;
+            emitStatus(true, finalSummary);
         } finally {
             running.set(false);
+            notifyState(false, "");
+            notifyFinished(activeGoal, finalSummary, succeeded);
+        }
+    }
+
+    public static long computeSettleDelayMs(String actionType) {
+        if (actionType == null) return 650L;
+        switch (actionType.toLowerCase(Locale.US)) {
+            case "launch_app":
+            case "search_web":
+            case "search_youtube":
+            case "play_media":
+            case "open_url":
+            case "open_settings":
+                return 1350L;
+            case "type_and_submit":
+                return 1000L;
+            case "swipe":
+            case "scroll_down":
+            case "scroll_up":
+                return 750L;
+            default:
+                return 600L;
         }
     }
 
@@ -273,6 +398,26 @@ public class PhoneControlAgentLoop {
                 overlayManager.animateTap(a.x, a.y);
                 touchEngine.swipeSync(a.x, a.y, a.x2, a.y2, a.durationMs);
                 return false;
+            case "scroll_down": {
+                int[] sz = touchEngine.getScreenSize();
+                int cx = sz[0] / 2;
+                touchEngine.swipeSync(cx, (int) (sz[1] * 0.74f), cx, (int) (sz[1] * 0.26f), 320);
+                return false;
+            }
+            case "scroll_up": {
+                int[] sz = touchEngine.getScreenSize();
+                int cx = sz[0] / 2;
+                touchEngine.swipeSync(cx, (int) (sz[1] * 0.28f), cx, (int) (sz[1] * 0.76f), 320);
+                return false;
+            }
+            case "play_media":
+                playMediaIntent(a.text);
+                return false;
+            case "media_control":
+                executeMediaControl(a.text);
+                return false;
+            case "inspect_screen":
+                return true;
             case "type":
                 touchEngine.typeTextSync(a.text);
                 return false;
@@ -306,6 +451,18 @@ public class PhoneControlAgentLoop {
                 }
                 return false;
             }
+            case "open_settings":
+                openSettingsIntent(a.text);
+                return false;
+            case "set_alarm":
+                setAlarmIntent(a.text);
+                return false;
+            case "set_timer":
+                setTimerIntent(a.durationMs, a.text);
+                return false;
+            case "copy_text":
+                touchEngine.copyToClipboardSync(a.text);
+                return false;
             case "key":
                 touchEngine.pressKeySync(resolveKeyCode(a.keyCode, a.text));
                 return false;
@@ -324,6 +481,191 @@ public class PhoneControlAgentLoop {
             default:
                 return false;
         }
+    }
+
+    private void playMediaIntent(String query) {
+        String q = query != null ? query.trim() : "";
+        if (q.isEmpty()) return;
+        try {
+            Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+            i.putExtra(android.app.SearchManager.QUERY, q);
+            i.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+            return;
+        } catch (Exception ignored) {
+        }
+        openExternalUrl("https://www.youtube.com/results?search_query=" + Uri.encode(q));
+    }
+
+    private void executeMediaControl(String cmd) {
+        if (cmd == null) return;
+        switch (cmd.trim().toLowerCase(Locale.US)) {
+            case "play_pause":
+            case "play":
+            case "pause":
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                break;
+            case "next":
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_MEDIA_NEXT);
+                break;
+            case "previous":
+            case "prev":
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                break;
+            case "volume_up":
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_VOLUME_UP);
+                break;
+            case "volume_down":
+                touchEngine.pressKeySync(KeyEvent.KEYCODE_VOLUME_DOWN);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Automatically detects whether a chatbox prompt should run through Phone Control
+     * when Phone Control is enabled in Settings — without needing a separate Phone button.
+     */
+    public static boolean isLikelyPhoneCommand(String rawPrompt) {
+        if (rawPrompt == null) return false;
+        String p = rawPrompt.trim().toLowerCase(Locale.US);
+        if (p.length() < 4) return false;
+        if (p.startsWith("/phone")) return true;
+
+        // Pure coding/file prompts stay in AI Chat
+        if (p.contains("code") || p.contains("html") || p.contains("php") || p.contains("python")
+                || p.contains("c++") || p.contains("kotlin") || p.contains("java")
+                || p.contains("database") || p.contains("sql") || p.contains("schema")
+                || p.contains("project") || p.contains("refactor") || p.contains("debug")
+                || p.contains("create a website") || p.contains("build an app")) {
+            return false;
+        }
+
+        String[] prefixes = {
+                "open ", "buksan ", "launch ", "play ", "i-play ", "patugtugin ",
+                "search ", "hanapin ", "google ", "youtube ", "inspect ", "i-inspect ",
+                "check screen", "tap ", "click ", "pindutin ", "scroll ", "swipe ",
+                "set alarm", "set timer", "go to settings", "open settings",
+                "turn on wifi", "turn off wifi", "turn on bluetooth", "turn off bluetooth",
+                "pause music", "resume music", "next song", "volume up", "volume down",
+                "control phone", "on my phone"
+        };
+        for (String pref : prefixes) {
+            if (p.startsWith(pref) || p.contains(" " + pref)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void openExternalUrl(String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void openSettingsIntent(String target) {
+        String key = target != null ? target.trim().toLowerCase(Locale.US) : "main";
+        String action;
+        switch (key) {
+            case "wifi": action = Settings.ACTION_WIFI_SETTINGS; break;
+            case "bluetooth": action = Settings.ACTION_BLUETOOTH_SETTINGS; break;
+            case "display": action = Settings.ACTION_DISPLAY_SETTINGS; break;
+            case "apps": action = Settings.ACTION_APPLICATION_SETTINGS; break;
+            case "battery": action = Settings.ACTION_BATTERY_SAVER_SETTINGS; break;
+            case "developer": action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS; break;
+            case "accessibility": action = Settings.ACTION_ACCESSIBILITY_SETTINGS; break;
+            case "overlay": action = Settings.ACTION_MANAGE_OVERLAY_PERMISSION; break;
+            default: action = Settings.ACTION_SETTINGS; break;
+        }
+        try {
+            Intent i = new Intent(action);
+            if (Settings.ACTION_MANAGE_OVERLAY_PERMISSION.equals(action)) {
+                i.setData(Uri.parse("package:" + context.getPackageName()));
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void setAlarmIntent(String spec) {
+        if (spec == null || spec.trim().isEmpty()) return;
+        try {
+            String[] parts = spec.split("\\|", 2);
+            String[] hm = parts[0].trim().split(":");
+            int hour = Integer.parseInt(hm[0].trim());
+            int minute = hm.length > 1 ? Integer.parseInt(hm[1].trim()) : 0;
+            String label = parts.length > 1 ? parts[1].trim() : "Donzyx Alarm";
+            Intent i = new Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, Math.max(0, Math.min(23, hour)))
+                    .putExtra(AlarmClock.EXTRA_MINUTES, Math.max(0, Math.min(59, minute)))
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void setTimerIntent(int durationMs, String label) {
+        try {
+            int seconds = Math.max(5, durationMs >= 1000 ? durationMs / 1000 : durationMs);
+            Intent i = new Intent(AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, (label != null && !label.isEmpty()) ? label : "Donzyx Timer")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int resolveKeyCode(int numericCode, String keyName) {
+        if (numericCode > 0) return numericCode;
+        if (keyName == null) return KeyEvent.KEYCODE_ENTER;
+        switch (keyName.trim().toLowerCase(Locale.US)) {
+            case "back": return KeyEvent.KEYCODE_BACK;
+            case "home": return KeyEvent.KEYCODE_HOME;
+            case "recents":
+            case "app_switch": return KeyEvent.KEYCODE_APP_SWITCH;
+            case "delete":
+            case "backspace": return KeyEvent.KEYCODE_DEL;
+            case "search": return KeyEvent.KEYCODE_SEARCH;
+            case "enter":
+            default: return KeyEvent.KEYCODE_ENTER;
+        }
+    }
+
+    private String getInstalledAppsSummary() {
+        long now = System.currentTimeMillis();
+        if (!cachedInstalledApps.isEmpty() && (now - installedAppsCachedAtMs) < 60_000L) {
+            return cachedInstalledApps;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, 0);
+            List<String> entries = new ArrayList<>();
+            for (ResolveInfo ri : resolved) {
+                if (ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                CharSequence lbl = ri.loadLabel(pm);
+                String name = lbl != null ? lbl.toString().replace('\n', ' ').trim() : pkg;
+                entries.add(name + "=" + pkg);
+                if (entries.size() >= 65) break;
+            }
+            Collections.sort(entries);
+            cachedInstalledApps = String.join(", ", entries);
+            installedAppsCachedAtMs = now;
+        } catch (Exception ignored) {
+            cachedInstalledApps = "";
+        }
+        return cachedInstalledApps;
     }
 
     private boolean awaitUserConfirmation(String reason, String plannedAction) throws InterruptedException {
@@ -346,36 +688,15 @@ public class PhoneControlAgentLoop {
         return approved.get();
     }
 
-    private void openExternalUrl(String url) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private int resolveKeyCode(int numericCode, String keyName) {
-        if (numericCode > 0) return numericCode;
-        if (keyName == null) return KeyEvent.KEYCODE_ENTER;
-        switch (keyName.trim().toLowerCase(Locale.US)) {
-            case "back": return KeyEvent.KEYCODE_BACK;
-            case "home": return KeyEvent.KEYCODE_HOME;
-            case "recents":
-            case "app_switch": return KeyEvent.KEYCODE_APP_SWITCH;
-            case "delete":
-            case "backspace": return KeyEvent.KEYCODE_DEL;
-            case "search": return KeyEvent.KEYCODE_SEARCH;
-            case "enter":
-            default: return KeyEvent.KEYCODE_ENTER;
-        }
-    }
-
     private String callVisionProvider(
             String systemPrompt,
             String goal,
             ScreenVisionCaptureManager.ScreenSnapshot snap,
-            Deque<String> recentHistory
+            String activePackage,
+            String installedApps,
+            Deque<String> recentHistory,
+            String stuckWarning,
+            String parseError
     ) throws Exception {
         VisionProviderResolver resolver = this.providerResolver;
         if (resolver == null) {
@@ -399,14 +720,25 @@ public class PhoneControlAgentLoop {
             }
         }
 
-        String metaPrompt = "GOAL: " + goal +
-                "\nRECENT_HISTORY:\n" + histSb +
-                "\nSCREEN: " + snap.screenWidth + "x" + snap.screenHeight +
-                "\nUI_TREE_JSON: " + snap.uiTreeJson;
+        StringBuilder meta = new StringBuilder();
+        meta.append("GOAL: ").append(goal);
+        meta.append("\nACTIVE_PACKAGE: ").append(activePackage.isEmpty() ? "(unknown)" : activePackage);
+        if (!installedApps.isEmpty()) {
+            meta.append("\nINSTALLED_APPS: ").append(installedApps);
+        }
+        meta.append("\nRECENT_HISTORY:\n").append(histSb);
+        if (stuckWarning != null && !stuckWarning.isEmpty()) {
+            meta.append("\nSTUCK_WARNING: ").append(stuckWarning);
+        }
+        if (parseError != null && !parseError.isEmpty()) {
+            meta.append("\nPARSE_ERROR: ").append(parseError);
+        }
+        meta.append("\nSCREEN: ").append(snap.screenWidth).append('x').append(snap.screenHeight);
+        meta.append("\nUI_TREE_JSON: ").append(snap.uiTreeJson);
 
         return MultiProtocolAiClient.call(
                 client, cfg.protocol, cfg.baseUrl, cfg.modelId, cfg.apiKey,
-                systemPrompt, metaPrompt,
+                systemPrompt, meta.toString(),
                 snap.base64Jpeg.isEmpty() ? null : snap.base64Jpeg,
                 0.2, 1024
         );

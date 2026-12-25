@@ -89,11 +89,7 @@ class PtySessionManager(
     private fun createDefaultTabSet(rootDir: File): List<TerminalTab> {
         val dirPath = rootDir.absolutePath
         return listOf(
-            createTab("bash", "bash", dirPath),
-            createTab("python", "Python", dirPath),
-            createTab("cpp", "C++", dirPath),
-            createTab("web", "Web/PHP", dirPath),
-            createTab("errors", "Logs", dirPath)
+            createTab("bash", "bash", dirPath)
         )
     }
 
@@ -137,7 +133,7 @@ class PtySessionManager(
     }
 
     @Synchronized
-    fun addTab(title: String = "sh-${_tabs.value.size + 1}") {
+    fun addTab(title: String = "bash-${_tabs.value.size + 1}") {
         val rootDir = projectRootDirMap[currentProjectKey] ?: defaultWorkingDir
         val tab = createTab(UUID.randomUUID().toString().take(8), title, rootDir.absolutePath)
         val updated = _tabs.value + tab

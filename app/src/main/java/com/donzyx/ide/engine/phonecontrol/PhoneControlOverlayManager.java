@@ -1,21 +1,18 @@
 package com.donzyx.ide.engine.phonecontrol;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.view.View;
 import android.view.WindowManager;
-import android.widget.TextView;
 
 /**
- * Coordinates all Phone Control overlays via WindowManager (TYPE_APPLICATION_OVERLAY).
- * Guarantees safe removal and zero memory leaks on stop/destroy.
+ * Coordinates non-intrusive Phone Control overlays via WindowManager (TYPE_APPLICATION_OVERLAY).
+ * No floating icon/bubble clutter — commands are driven directly from Donzyx AI Chat, while
+ * Edge Glow, Visual Assistance highlights/pointer/HUD, and Safety Confirmation render cleanly.
  */
 public class PhoneControlOverlayManager {
     private final Context context;
@@ -25,10 +22,7 @@ public class PhoneControlOverlayManager {
 
     private EdgeGlowOverlayView edgeGlowView;
     private VisualAssistanceOverlay visualOverlay;
-    private FloatingBubbleOverlay bubbleView;
-    private TextView dismissTargetView;
     private SafetyConfirmationOverlay safetyView;
-    private WindowManager.LayoutParams bubbleParams;
     private boolean showing = false;
 
     public PhoneControlOverlayManager(Context context, OverlayThemePrefs themePrefs) {
@@ -44,7 +38,7 @@ public class PhoneControlOverlayManager {
         return true;
     }
 
-    public void showOverlays(FloatingBubbleOverlay.BubbleActions actions) {
+    public void showOverlays(FloatingBubbleOverlay.BubbleActions ignoredActions) {
         mainHandler.post(() -> {
             if (showing || !canDrawOverlays(context) || windowManager == null) return;
 
@@ -69,7 +63,7 @@ public class PhoneControlOverlayManager {
             } catch (Exception ignored) {
             }
 
-            // 2. Visual Assistance overlay (bounding boxes, pointer, ripple, HUD card)
+            // 2. Visual Assistance overlay (bounding boxes, pointer, ripple, top HUD banner)
             visualOverlay = new VisualAssistanceOverlay(context, themePrefs);
             WindowManager.LayoutParams visParams = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -85,102 +79,6 @@ public class PhoneControlOverlayManager {
             } catch (Exception ignored) {
             }
 
-            // 3. Bottom-center circular "X" dismiss drop zone (hidden until dragging)
-            dismissTargetView = new TextView(context);
-            dismissTargetView.setText("X");
-            dismissTargetView.setTextSize(20f);
-            dismissTargetView.setTextColor(Color.WHITE);
-            dismissTargetView.setGravity(Gravity.CENTER);
-            GradientDrawable xCircle = new GradientDrawable();
-            xCircle.setShape(GradientDrawable.OVAL);
-            xCircle.setColor(Color.argb(220, 220, 38, 38));
-            xCircle.setStroke(3, Color.WHITE);
-            dismissTargetView.setBackground(xCircle);
-            dismissTargetView.setVisibility(View.GONE);
-            WindowManager.LayoutParams xParams = new WindowManager.LayoutParams(
-                    136, 136, overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                    PixelFormat.TRANSLUCENT
-            );
-            xParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            xParams.y = 88;
-            try {
-                windowManager.addView(dismissTargetView, xParams);
-            } catch (Exception ignored) {
-            }
-
-            // 4. Draggable Floating Bubble (FLAG_NOT_FOCUSABLE by default so Back button stays free!)
-            bubbleParams = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                    PixelFormat.TRANSLUCENT
-            );
-            bubbleParams.gravity = Gravity.TOP | Gravity.START;
-            int screenW = context.getResources().getDisplayMetrics().widthPixels;
-            int screenH = context.getResources().getDisplayMetrics().heightPixels;
-            bubbleParams.x = Math.max(16, screenW - 156);
-            bubbleParams.y = 320;
-
-            bubbleView = new FloatingBubbleOverlay(context, themePrefs, new FloatingBubbleOverlay.BubbleActions() {
-                @Override public void onMicTap() { actions.onMicTap(); }
-                @Override public void onTextSubmit(String text) { actions.onTextSubmit(text); }
-                @Override public void onPauseToggle() { actions.onPauseToggle(); }
-                @Override public void onStopTap() { actions.onStopTap(); }
-
-                @Override
-                public void onFocusRequested(boolean needFocus) {
-                    if (bubbleParams != null && bubbleView != null) {
-                        if (needFocus) {
-                            bubbleParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                        } else {
-                            bubbleParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                        }
-                        try {
-                            windowManager.updateViewLayout(bubbleView, bubbleParams);
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-
-                @Override
-                public void onDragMove(float dx, float dy, float rawX, float rawY) {
-                    if (dismissTargetView != null && dismissTargetView.getVisibility() != View.VISIBLE) {
-                        dismissTargetView.setVisibility(View.VISIBLE);
-                    }
-                    if (bubbleParams != null && bubbleView != null) {
-                        bubbleParams.x += Math.round(dx);
-                        bubbleParams.y += Math.round(dy);
-                        try {
-                            windowManager.updateViewLayout(bubbleView, bubbleParams);
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-
-                @Override
-                public void onDragEnd(float rawX, float rawY) {
-                    if (dismissTargetView != null) dismissTargetView.setVisibility(View.GONE);
-                    int curW = context.getResources().getDisplayMetrics().widthPixels;
-                    int curH = context.getResources().getDisplayMetrics().heightPixels;
-                    if (isInDismissZone(rawX, rawY, curW, curH)) {
-                        actions.onStopTap();
-                        return;
-                    }
-                    if (bubbleParams != null && bubbleView != null) {
-                        bubbleParams.x = snapEdgeX(rawX, curW, Math.max(120, bubbleView.getWidth()));
-                        try {
-                            windowManager.updateViewLayout(bubbleView, bubbleParams);
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-            });
-            try {
-                windowManager.addView(bubbleView, bubbleParams);
-            } catch (Exception ignored) {
-            }
             showing = true;
         });
     }
@@ -188,10 +86,6 @@ public class PhoneControlOverlayManager {
     public void setGlowState(EdgeGlowOverlayView.GlowState state) {
         mainHandler.post(() -> {
             if (edgeGlowView != null) edgeGlowView.setGlowState(state);
-            if (bubbleView != null) {
-                bubbleView.setPausedState(state == EdgeGlowOverlayView.GlowState.PAUSED);
-                bubbleView.setListeningState(state == EdgeGlowOverlayView.GlowState.LISTENING);
-            }
         });
     }
 
@@ -277,14 +171,6 @@ public class PhoneControlOverlayManager {
         mainHandler.post(() -> {
             dismissSafetyInternal();
             if (windowManager != null) {
-                if (dismissTargetView != null) {
-                    try { windowManager.removeView(dismissTargetView); } catch (Exception ignored) {}
-                    dismissTargetView = null;
-                }
-                if (bubbleView != null) {
-                    try { windowManager.removeView(bubbleView); } catch (Exception ignored) {}
-                    bubbleView = null;
-                }
                 if (visualOverlay != null) {
                     try { windowManager.removeView(visualOverlay); } catch (Exception ignored) {}
                     visualOverlay = null;

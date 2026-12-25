@@ -20,6 +20,7 @@ import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
 import com.donzyx.ide.engine.ai.pipeline.AiSlotManager
 import com.donzyx.ide.engine.ai.pipeline.ProjectContextInjector
 import com.donzyx.ide.engine.builders.CloudBuildClient
+import com.donzyx.ide.engine.compiler.RealCompilerEngine
 import com.donzyx.ide.engine.phonecontrol.OverlayThemePrefs
 import com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop
 import com.donzyx.ide.engine.phonecontrol.PhoneControlOverlayManager
@@ -87,6 +88,7 @@ class AppContainer(val context: Context) {
     )
 
     val cloudBuild = CloudBuildClient(okHttpClient)
+    val compilerEngine = RealCompilerEngine(prootRuntime)
     val terminalManager = PtySessionManager(projectStorageManager.rootProjectsDir, prootRuntime)
 
     val pendingOAuthUri = MutableStateFlow<Uri?>(null)
@@ -100,6 +102,9 @@ class AppContainer(val context: Context) {
     val micPermissionEvent = MutableStateFlow<Pair<Long, Boolean>?>(null)
     val voiceTranscriptEvent = MutableStateFlow<Pair<Long, String>?>(null)
     val mediaLaunchErrorEvent = MutableStateFlow<Pair<Long, String>?>(null)
+    val phoneControlRunning = MutableStateFlow(false)
+    val phoneControlStatus = MutableStateFlow("")
+    val phoneControlResultEvent = MutableStateFlow<Triple<Long, String, String>?>(null)
     val settingsSnapshot = MutableStateFlow<AppSettings?>(null)
 
     val chatTurnController = ChatTurnController(
@@ -204,6 +209,24 @@ class AppContainer(val context: Context) {
             val normModel = AiRouter.normalizeModelId(match.modelId, match.protocol, match.baseUrl)
             PhoneControlAgentLoop.VisionProviderConfig(match.protocol, normUrl, normModel, key)
         }
+
+        phoneControlAgentLoop.setSessionListener(object : PhoneControlAgentLoop.SessionListener {
+            override fun onStateChanged(running: Boolean, statusText: String) {
+                phoneControlRunning.value = running
+                phoneControlStatus.value = statusText
+            }
+
+            override fun onSessionFinished(goal: String, summary: String, success: Boolean) {
+                phoneControlRunning.value = false
+                phoneControlStatus.value = ""
+                val badge = if (success) "COMPLETED" else "STOPPED"
+                phoneControlResultEvent.value = Triple(
+                    System.currentTimeMillis(),
+                    goal,
+                    "[$badge] $summary"
+                )
+            }
+        })
 
         appScope.launch {
             runCatching {

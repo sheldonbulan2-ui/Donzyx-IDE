@@ -76,22 +76,26 @@ public final class SafetyGuard {
             return new SafetyCheckResult(true, reason);
         }
 
-        String combined = (
-                safe(targetText) + " " + safe(hudText) + " " + safe(actionType) + " " +
-                        truncate(safe(uiTreeSnapshot), 2000)
-        ).toLowerCase(Locale.US);
+        String type = safe(actionType).toLowerCase(Locale.US);
+        // Never block read-only/navigation actions (search, open_url, swipe, wait, done, copy_text)
+        boolean mutatingTouch = "tap".equals(type) || "long_press".equals(type) || "type".equals(type) || "type_and_submit".equals(type);
+        if (!mutatingTouch) {
+            return new SafetyCheckResult(false, "");
+        }
 
-        if (containsAny(combined, FINANCE_KEYWORDS)) {
+        // Only evaluate the planned action's target/label (NOT arbitrary page text) to eliminate false positives
+        String actionContext = (safe(targetText) + " " + safe(hudText)).toLowerCase(Locale.US);
+
+        if (containsAny(actionContext, FINANCE_KEYWORDS)) {
             return new SafetyCheckResult(true, "Financial, banking, or checkout action detected.");
         }
-        if (containsAny(combined, DELETE_KEYWORDS)) {
+        if (containsAny(actionContext, DELETE_KEYWORDS)) {
             return new SafetyCheckResult(true, "Permanent deletion, uninstall, or reset action detected.");
         }
-        if (containsAny(combined, AUTH_KEYWORDS) && ("type".equalsIgnoreCase(actionType) || "tap".equalsIgnoreCase(actionType))) {
+        if (containsAny(actionContext, AUTH_KEYWORDS)) {
             return new SafetyCheckResult(true, "Password, OTP, or security permission interaction detected.");
         }
-        String actionContext = (safe(targetText) + " " + safe(hudText)).toLowerCase(Locale.US);
-        if (containsAny(actionContext, SEND_KEYWORDS) && ("tap".equalsIgnoreCase(actionType) || "long_press".equalsIgnoreCase(actionType))) {
+        if (containsAny(actionContext, SEND_KEYWORDS) && ("tap".equals(type) || "long_press".equals(type))) {
             return new SafetyCheckResult(true, "Sending a message, email, reply, or public post.");
         }
         return new SafetyCheckResult(false, "");

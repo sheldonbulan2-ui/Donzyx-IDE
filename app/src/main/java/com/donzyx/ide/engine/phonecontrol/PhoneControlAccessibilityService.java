@@ -126,6 +126,52 @@ public class PhoneControlAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    public String getActivePackageName() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null) return "";
+        return root.getPackageName().toString();
+    }
+
+    /**
+     * Submits the active editable input without Shizuku:
+     * 1) API 30+ AccessibilityAction.ACTION_IME_ENTER
+     * 2) Fallback: taps a visible clickable Search / Go / Done / Enter button on screen
+     */
+    public boolean submitImeEnter() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo editable = findEditableTarget(root);
+        if (editable != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) {
+                return true;
+            }
+        }
+        AccessibilityNodeInfo submitBtn = findSubmitButton(root);
+        if (submitBtn != null) {
+            return submitBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findSubmitButton(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isClickable()) {
+            String t = node.getText() != null ? node.getText().toString().trim().toLowerCase() : "";
+            String d = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase() : "";
+            String id = node.getViewIdResourceName() != null ? node.getViewIdResourceName().toLowerCase() : "";
+            if (t.equals("search") || t.equals("go") || t.equals("done")
+                    || d.equals("search") || d.equals("go") || d.equals("submit")
+                    || id.contains("search_button") || id.contains("btn_search") || id.contains("ime_action")) {
+                return node;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findSubmitButton(node.getChild(i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
     public String dumpUiTreeJson() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return "[]";

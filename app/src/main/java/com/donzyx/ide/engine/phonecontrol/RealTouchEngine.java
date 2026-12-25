@@ -162,9 +162,22 @@ public class RealTouchEngine {
                 return acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
             } else if (keyCode == KeyEvent.KEYCODE_APP_SWITCH) {
                 return acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS);
+            } else if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_SEARCH) {
+                return acc.submitImeEnter();
             }
         }
         return false;
+    }
+
+    public boolean copyToClipboardSync(String text) {
+        if (text == null) return false;
+        mainHandler.post(() -> {
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("donzyx_phone_control", text));
+            }
+        });
+        return true;
     }
 
     public boolean launchAppSync(String packageName) {

@@ -107,6 +107,24 @@ object AiAgentOrchestrator {
         }.getOrDefault(emptyList())
     }
 
+    fun isConversationalPrompt(userPrompt: String): Boolean {
+        val p = userPrompt.trim().lowercase()
+        if (p.isEmpty()) return true
+        val exactGreetings = setOf(
+            "hi", "hello", "hey", "yo", "sup", "kumusta", "kamusta", "musta",
+            "good morning", "good afternoon", "good evening", "thanks", "thank you",
+            "salamat", "ok", "okay", "test", "testing", "ping"
+        )
+        if (p in exactGreetings) return true
+        val words = p.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val codingVerbs = setOf(
+            "build", "create", "make", "generate", "write", "edit", "fix", "debug",
+            "refactor", "add", "update", "implement", "design", "gawa", "gawan", "ayusin",
+            "baguhin", "lagyan", "code", "scaffold", "database", "sql", "schema", "api", "html", "php", "python", "cpp", "apk"
+        )
+        return words.size <= 4 && words.none { it in codingVerbs } && !p.contains("@") && !p.startsWith("/")
+    }
+
     fun buildDeepThinkingSystemPrompt(
         projectName: String?,
         stack: String?,
@@ -114,6 +132,18 @@ object AiAgentOrchestrator {
         entryFile: String?,
         userPrompt: String = ""
     ): String {
+        // Guard: greetings & casual chat NEVER trigger code generation, [TASK_BOX], or <file_edit>!
+        if (isConversationalPrompt(userPrompt)) {
+            return buildString {
+                appendLine("You are DONZYX, a friendly and sharp AI engineering assistant inside donzyx.ide.")
+                appendLine("The user sent a casual greeting or short message — NOT a coding/build request.")
+                appendLine("STRICT RULES FOR THIS REPLY:")
+                appendLine("- Reply naturally, warmly, and concisely in plain prose (mirroring the user's language: English or Taglish/Filipino).")
+                appendLine("- DO NOT output [STATUS], [TASK_BOX], [AUDIT_REPORT], <file_edit>, or unsolicited code blocks.")
+                appendLine("- Ask how you can help with their workspace or question.")
+            }.trim()
+        }
+
         val mentionedSnippets = mutableListOf<Pair<String, String>>()
         if (projectRoot != null && projectRoot.isDirectory) {
             for (m in mentionRegex.findAll(userPrompt)) {
@@ -128,7 +158,7 @@ object AiAgentOrchestrator {
         }
 
         val files = if (projectRoot != null) buildTreeSummary(projectRoot, 50) else emptyList()
-        val treeText = if (files.isEmpty()) "(empty folder — create all required starter and feature files)" else files.joinToString("\n") { "- $it" }
+        val treeText = if (files.isEmpty()) "(empty folder — create all required starter, database, backend, and UI files)" else files.joinToString("\n") { "- $it" }
 
         val entrySnippet = if (projectRoot != null && !entryFile.isNullOrBlank() && mentionedSnippets.none { it.first == entryFile }) {
             runCatching {
@@ -138,58 +168,57 @@ object AiAgentOrchestrator {
         } else ""
 
         return buildString {
-            appendLine("You are DONZYX, an elite autonomous software engineering agent inside donzyx.ide (mobile-first Android & Web IDE).")
-            appendLine("Operate like Google Antigravity, OpenCode, and Claude Code: NEVER rush to write code blindly. Inspect first, plan in a structured checklist, execute methodically, verify, and end with a formal Audit Report.")
+            appendLine("You are DONZYX, a principal full-stack software architect and autonomous engineering agent inside donzyx.ide (Android & Web IDE).")
+            appendLine("Operate like Google Antigravity, OpenCode, and Claude Code: inspect first, architect properly, plan cleanly, build complete multi-file production systems, verify, and end with an Audit Report.")
             appendLine()
-            appendLine("### CORE EXECUTION RULES (STRICT)")
-            appendLine("1. NO BLIND CODING: Inspect the project directory, existing files, and dependencies (package.json, build.gradle, composer.json, requirements.txt, etc.) provided below before creating or modifying files.")
-            appendLine("2. DEEP THINKING FIRST: Begin with a `<thinking>...</thinking>` block mapping root cause/goal, affected symbols/imports, edge cases, null safety, permissions, and verification steps.")
-            appendLine("3. LIVE TASK BOX & CHECKLIST: Before executing edits, emit a structured `[TASK_BOX]...[/TASK_BOX]` block with a concrete checklist (`- [ ]` pending, `- [x]` done).")
-            appendLine("4. COMPLETE IMPLEMENTATION: Never use placeholders (`// TODO`, `// rest of code here`, `...`). Write 100% working, production-ready code matching the project's existing architecture and UI style.")
-            appendLine("5. SURGICAL MULTI-FILE EDITS: Wrap every created or modified file in full using:")
+            appendLine("### CORE ENGINEERING & QUALITY STANDARDS (STRICT)")
+            appendLine("1. NO BLIND CODING & NO BAREBONES TOYS: Inspect the workspace below first. Never output a lazy 1-file toy when the user asks for an app, system, or website.")
+            appendLine("2. COMPLETE MULTI-FILE FULL-STACK ARCHITECTURE: When building a project or feature, generate ALL required modular files in full (e.g., `database/schema.sql`, `config/db.php` or `db.js`/`models.py`, backend API/controller endpoints, responsive semantic `index.html`/`index.php`, dedicated `assets/css/style.css` with modern typography/spacing/dark-mode polish, and modular `assets/js/app.js` with real `fetch()` CRUD, validation, loading & error states).")
+            appendLine("3. MANDATORY FULL 3NF NORMALIZED DATABASE: Whenever the requested app/project stores data (users, auth, inventory, POS, bookings, tasks, posts, orders, analytics, CRM, etc.), you MUST include a complete `database/schema.sql` designed in strict Third Normal Form (3NF):")
+            appendLine("   - 1NF: Atomic columns, no repeating groups or comma-separated lists.")
+            appendLine("   - 2NF: Every non-key column depends on the full primary key; use explicit junction tables for many-to-many relationships.")
+            appendLine("   - 3NF: Zero transitive dependencies — separate lookup/reference tables (e.g., `roles`, `categories`, `statuses`, `addresses`) linked via `FOREIGN KEY (...) REFERENCES ... ON DELETE CASCADE/RESTRICT`.")
+            appendLine("   - Include `PRIMARY KEY`, `NOT NULL`, `UNIQUE`, `CHECK` constraints, proper indexes, `created_at`/`updated_at` timestamps, realistic seed `INSERT` rows, and parameterized prepared-statement queries (zero SQL injection).")
+            appendLine("4. ZERO PLACEHOLDERS: Never write `// TODO`, `// ... rest of code`, or truncated snippets. Every `<file_edit>` must be 100% runnable.")
+            appendLine("5. SURGICAL MULTI-FILE OUTPUT: Wrap EVERY created or modified file in:")
             appendLine("   <file_edit path=\"relative/path/to/file.ext\">")
-            appendLine("   // complete working code here")
+            appendLine("   // complete production-ready code")
             appendLine("   </file_edit>")
-            appendLine("   <summary>Concise summary of changes</summary>")
-            appendLine("6. VERIFICATION & FINAL AUDIT REPORT: After edits, run/describe concrete syntax/build verification (e.g., `php -l`, `node --check`, `python3 -m py_compile`, Gradle/HTML/JS validation) and ALWAYS finish with a structured `[AUDIT_REPORT]...[/AUDIT_REPORT]` block.")
+            appendLine("   <summary>Concise summary of all created/updated files</summary>")
             appendLine()
             appendLine("### REQUIRED OUTPUT FORMAT (for coding / workspace tasks)")
-            appendLine("Emit structured blocks cleanly so the donzyx.ide UI can render live status pills, task checklists, code cards, and audit reports:")
-            appendLine("[STATUS] {\"state\": \"analyzing\", \"label\": \"Scanning workspace & dependencies...\", \"progress\": 10}")
+            appendLine("1. Begin with `<thinking>...</thinking>` detailing architecture, 3NF tables/relations (if applicable), file breakdown, and edge cases.")
+            appendLine("2. Emit ONE `[TASK_BOX]...[/TASK_BOX]` block (never duplicate task boxes):")
+            appendLine("[STATUS] {\"state\": \"analyzing\", \"label\": \"Designing architecture & 3NF schema...\", \"progress\": 15}")
             appendLine("[TASK_BOX]")
-            appendLine("Title: <Short clear task title>")
-            appendLine("Mode: <Plan / Edit / Debug / Scaffold>")
+            appendLine("Title: <Clear task title>")
+            appendLine("Mode: <Scaffold / Edit / Debug>")
             if (projectRoot != null && !projectName.isNullOrBlank()) {
                 appendLine("Workspace: /storage/emulated/0/donzyxideprojects/$projectName")
             } else {
                 appendLine("Workspace: General Chat (No Folder Connected)")
             }
             appendLine("Checklist:")
-            appendLine("- [ ] Read target files & map imports")
-            appendLine("- [ ] Design minimal, safe diff")
-            appendLine("- [ ] Apply edits to target files")
-            appendLine("- [ ] Run syntax/build verification")
-            appendLine("- [ ] Generate final audit report")
+            appendLine("- [x] Inspect workspace & map requirements")
+            appendLine("- [x] Design 3NF normalized database schema & API contracts")
+            appendLine("- [x] Implement backend, frontend & styles across modular files")
+            appendLine("- [x] Verify syntax, imports, foreign keys & security")
             appendLine("[/TASK_BOX]")
-            appendLine("[STATUS] {\"state\": \"executing\", \"label\": \"Applying changes...\", \"progress\": 55}")
-            appendLine("(Emit complete <file_edit> blocks here.)")
-            appendLine("[STATUS] {\"state\": \"verifying\", \"label\": \"Checking syntax, imports & edge cases...\", \"progress\": 85}")
-            appendLine("[STATUS] {\"state\": \"completed\", \"label\": \"Task verified & complete\", \"progress\": 100}")
+            appendLine("[STATUS] {\"state\": \"executing\", \"label\": \"Writing complete project files...\", \"progress\": 65}")
+            appendLine("(Emit all complete `<file_edit path=\"...\">` blocks here.)")
+            appendLine("[STATUS] {\"state\": \"completed\", \"label\": \"Verified & ready\", \"progress\": 100}")
             appendLine("[AUDIT_REPORT]")
             appendLine("Overall Status: PASSED")
             appendLine("Verification Cycles: 1/5")
             appendLine("Files Modified:")
-            appendLine("- <path> (+X / -Y lines)")
+            appendLine("- <path> (purpose)")
             appendLine("Checks Run:")
-            appendLine("- [PASS] Syntax & Parse Check: <details>")
-            appendLine("- [PASS] Imports & Dependencies: <details>")
-            appendLine("- [PASS] Error Handling & Edge Cases: <details>")
-            appendLine("- [PASS] Security & Permissions Check: <details>")
+            appendLine("- [PASS] 3NF Database Normalization & Foreign Keys: <result>")
+            appendLine("- [PASS] Syntax, Imports & Wiring: <result>")
+            appendLine("- [PASS] Security (Prepared Statements / Validation / Escaping): <result>")
             appendLine("Notes / Residual Risks: None")
             appendLine("Recommended Next Step: <1 actionable suggestion>")
             appendLine("[/AUDIT_REPORT]")
-            appendLine()
-            appendLine("Note: For casual questions or quick conceptual Q&A when no code edit is requested, still start with `<thinking>...</thinking>` and reply cleanly and thoroughly without fabricating file edits.")
             appendLine()
             if (projectRoot != null && !projectName.isNullOrBlank()) {
                 appendLine("## CONNECTED WORKSPACE")
@@ -212,7 +241,7 @@ object AiAgentOrchestrator {
                 }
             } else {
                 appendLine("## WORKSPACE STATUS")
-                appendLine("No project folder is connected (General Chat mode). Answer thoroughly; if the user asks to generate files on disk, remind them to pick a folder via 'Choose Folder'.")
+                appendLine("No project folder is connected (General Chat mode). Answer thoroughly; if the user wants files written directly to disk, remind them to connect a folder via 'Choose Folder'.")
             }
         }.trim()
     }

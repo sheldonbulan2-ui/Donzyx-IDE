@@ -132,6 +132,8 @@ import com.donzyx.ide.core.ui.theme.DonzyxThemeTokens
 import com.donzyx.ide.core.ui.theme.StackColors
 import com.donzyx.ide.engine.ai.pipeline.AiAutoFixRunner
 import com.donzyx.ide.engine.builders.WorkflowRunSummary
+import com.donzyx.ide.engine.compiler.CompilerPhase
+import com.donzyx.ide.engine.compiler.OutputStreamKind
 import com.donzyx.ide.engine.proot.PRootRuntime
 import com.donzyx.ide.engine.terminal.TerminalLine
 import com.donzyx.ide.engine.terminal.TerminalLineKind
@@ -467,6 +469,7 @@ fun ApkBuilderScreen(
     var selectedApkPath by remember { mutableStateOf("") }
     var scanTick by remember { mutableIntStateOf(0) }
     var buildingLocalApk by remember { mutableStateOf(false) }
+    var buildOutputLines by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var cloudRepo by remember { mutableStateOf("") }
     var cloudBranch by remember { mutableStateOf("main") }
@@ -475,6 +478,28 @@ fun ApkBuilderScreen(
     var checkingRuns by remember { mutableStateOf(false) }
     var runs by remember { mutableStateOf<List<WorkflowRunSummary>>(emptyList()) }
     var toolchainLog by remember { mutableStateOf("") }
+
+    fun appendApkLog(line: String) {
+        buildOutputLines = (buildOutputLines + line).takeLast(120)
+    }
+
+    suspend fun runApkProotCommand(distro: String, cmd: String, cwdDir: File?): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            val guestDir = cwdDir?.let { container.prootRuntime.hostToGuestDir(it) } ?: "/workspace/projects"
+            val pb = container.prootRuntime.buildPRootProcess(distro, cmd, guestDir)
+            val proc = pb.start()
+            proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { l ->
+                    val clean = container.terminalManager.stripAnsi(l)
+                    withContext(Dispatchers.Main) { appendApkLog(clean) }
+                }
+            }
+            proc.waitFor()
+        }.getOrElse { err ->
+            withContext(Dispatchers.Main) { appendApkLog("error: ${err.message}") }
+            -1
+        }
+    }
 
     LaunchedEffect(project?.id, scanTick, buildingLocalApk) {
         val list = withContext(Dispatchers.IO) {
@@ -495,144 +520,124 @@ fun ApkBuilderScreen(
             onToast("Select or create an Android APK project first.", true)
             return
         }
-        if (verifiedDistro == null) {
+        val distro = verifiedDistro ?: run {
             onToast("Install the Linux Environment first for on-device APK compilation.", true)
             return
         }
         val pDir = File(proj.rootPath)
-        container.terminalManager.bindProject(proj.id, pDir)
         buildingLocalApk = true
-        toolchainLog = "Building & signing debug APK inside /tmp/donzyx_apk_build (open Terminal for live output)..."
+        buildOutputLines = listOf("⚙ Starting on-device APK build for ${proj.name}...")
+        toolchainLog = "Building & signing debug APK inside /tmp/donzyx_apk_build..."
         val slug = proj.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "app" }
         val guestProjDir = container.prootRuntime.hostToGuestDir(pDir)
+        val guestDistDir = "$guestProjDir/dist"
         val guestOutCopy = container.prootRuntime.hostToGuestDir(container.prootRuntime.buildOutputsDir)
         val pkgId = proj.packageId.ifBlank { "com.donzyx.generated" }
 
-        val buildScript = """
-            set -e
-            WORK="/tmp/donzyx_apk_build/$slug"
-            rm -rf "${'$'}WORK"
-            mkdir -p "${'$'}WORK/project" "${'$'}GUEST_DIST" "$guestOutCopy"
-            cp -a "$guestProjDir"/. "${'$'}WORK/project/" 2>/dev/null || true
-            cd "${'$'}WORK/project"
-            KEYSTORE="/root/.android/debug.keystore"
-            mkdir -p /root/.android
-            if [ ! -f "${'$'}KEYSTORE" ] && command -v keytool >/dev/null 2>&1; then
-                keytool -genkeypair -v -keystore "${'$'}KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 || true
-            fi
-            BUILT_APK=""
-            if [ -f "./gradlew" ] && { [ -n "${'$'}ANDROID_HOME" ] || [ -d "/root/android-sdk" ] || [ -d "/usr/lib/android-sdk" ]; }; then
-                chmod +x ./gradlew
-                export ANDROID_SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/lib/android-sdk}"
-                ./gradlew assembleDebug --no-daemon
-                BUILT_APK=${'$'}(find app/build/outputs/apk -name "*.apk" | head -n 1)
-            elif command -v gradle >/dev/null 2>&1 && [ -f "build.gradle" -o -f "build.gradle.kts" ] && [ -d "/usr/lib/android-sdk" -o -d "/root/android-sdk" ]; then
-                export ANDROID_SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/lib/android-sdk}"
-                gradle assembleDebug --no-daemon
-                BUILT_APK=${'$'}(find . -path "*outputs/apk/*.apk" | head -n 1)
-            elif command -v aapt >/dev/null 2>&1 && command -v javac >/dev/null 2>&1; then
-                ANDROID_JAR=${'$'}(find /usr/lib/android-sdk /root/android-sdk /usr/share -name "android.jar" 2>/dev/null | head -n 1)
-                if [ -z "${'$'}ANDROID_JAR" ]; then
-                    echo "error: android.jar not found. Tap 'Setup Local APK Tools' first."
-                    exit 2
-                fi
-                mkdir -p "${'$'}WORK/gen" "${'$'}WORK/obj" "${'$'}WORK/bin"
-                MANIFEST=${'$'}(find . -name "AndroidManifest.xml" | head -n 1)
-                RES_DIR=${'$'}(dirname "${'$'}MANIFEST")/res
-                JAVA_DIR=${'$'}(dirname "${'$'}MANIFEST")/java
-                if [ ! -f "${'$'}MANIFEST" ]; then
-                    mkdir -p "${'$'}WORK/min/res/values" "${'$'}WORK/min/java"
-                    MANIFEST="${'$'}WORK/min/AndroidManifest.xml"
-                    RES_DIR="${'$'}WORK/min/res"
-                    JAVA_DIR="${'$'}WORK/min/java"
-                    cat > "${'$'}MANIFEST" <<EOF
-            <?xml version="1.0" encoding="utf-8"?>
-            <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkgId" android:versionCode="1" android:versionName="1.0">
-                <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
-                <application android:label="$slug">
-                    <activity android:name=".MainActivity" android:exported="true">
-                        <intent-filter>
-                            <action android:name="android.intent.action.MAIN" />
-                            <category android:name="android.intent.category.LAUNCHER" />
-                        </intent-filter>
-                    </activity>
-                </application>
-            </manifest>
-            EOF
-                    PKG_PATH=${'$'}(echo "$pkgId" | tr '.' '/')
-                    mkdir -p "${'$'}JAVA_DIR/${'$'}PKG_PATH"
-                    cat > "${'$'}JAVA_DIR/${'$'}PKG_PATH/MainActivity.java" <<EOF
-            package $pkgId;
-            import android.app.Activity;
-            import android.os.Bundle;
-            import android.widget.TextView;
-            public class MainActivity extends Activity {
-                @Override protected void onCreate(Bundle b) {
-                    super.onCreate(b);
-                    TextView tv = new TextView(this);
-                    tv.setText("$slug built on-device with Donzyx IDE");
-                    tv.setTextSize(18f);
-                    tv.setPadding(48, 96, 48, 48);
-                    setContentView(tv);
-                }
-            }
-            EOF
-                fi
-                [ -d "${'$'}RES_DIR" ] || mkdir -p "${'$'}RES_DIR"
-                aapt package -f -m -J "${'$'}WORK/gen" -M "${'$'}MANIFEST" -S "${'$'}RES_DIR" -I "${'$'}ANDROID_JAR"
-                JAVA_FILES=${'$'}(find "${'$'}WORK/gen" "${'$'}JAVA_DIR" -name "*.java" 2>/dev/null)
-                if [ -z "${'$'}JAVA_FILES" ]; then
-                    echo "error: No .java source files found to compile (Kotlin builds require Android SDK + Gradle)."
-                    exit 3
-                fi
-                javac -source 1.8 -target 1.8 -bootclasspath "${'$'}ANDROID_JAR" -classpath "${'$'}ANDROID_JAR" -d "${'$'}WORK/obj" ${'$'}JAVA_FILES
-                if command -v d8 >/dev/null 2>&1; then
-                    CLASS_FILES=${'$'}(find "${'$'}WORK/obj" -name "*.class")
-                    d8 --lib "${'$'}ANDROID_JAR" --output "${'$'}WORK/bin" ${'$'}CLASS_FILES
-                elif command -v dx >/dev/null 2>&1; then
-                    dx --dex --output="${'$'}WORK/bin/classes.dex" "${'$'}WORK/obj"
-                else
-                    echo "error: Neither d8 nor dx found. Tap 'Setup Local APK Tools' first."
-                    exit 4
-                fi
-                aapt package -f -M "${'$'}MANIFEST" -S "${'$'}RES_DIR" -I "${'$'}ANDROID_JAR" -F "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin"
-                if command -v zipalign >/dev/null 2>&1; then
-                    zipalign -f 4 "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin/aligned.apk"
-                else
-                    cp "${'$'}WORK/bin/unsigned.apk" "${'$'}WORK/bin/aligned.apk"
-                fi
-                if command -v apksigner >/dev/null 2>&1; then
-                    apksigner sign --ks "${'$'}KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "${'$'}WORK/bin/$slug-debug.apk" "${'$'}WORK/bin/aligned.apk"
-                else
-                    jarsigner -keystore "${'$'}KEYSTORE" -storepass android -keypass android "${'$'}WORK/bin/aligned.apk" androiddebugkey
-                    mv "${'$'}WORK/bin/aligned.apk" "${'$'}WORK/bin/$slug-debug.apk"
-                fi
-                BUILT_APK="${'$'}WORK/bin/$slug-debug.apk"
-            else
-                echo "error: Local Android build tools (openjdk-17 / aapt / d8) are not installed yet. Tap 'Setup Local APK Tools' first."
-                exit 5
-            fi
-            if [ -n "${'$'}BUILT_APK" ] && [ -f "${'$'}BUILT_APK" ]; then
-                mkdir -p "$guestProjDir/dist" "$guestOutCopy"
-                cp -f "${'$'}BUILT_APK" "$guestProjDir/dist/$slug-debug.apk"
-                cp -f "${'$'}BUILT_APK" "$guestOutCopy/$slug-debug.apk"
-                echo "APK_READY: $guestProjDir/dist/$slug-debug.apk"
-            else
-                echo "error: Build finished without producing an APK."
-                exit 6
-            fi
-        """.trimIndent().replace("${'$'}GUEST_DIST", "$guestProjDir/dist")
+        val buildScript = buildString {
+            appendLine("set -e")
+            appendLine("WORK=\"/tmp/donzyx_apk_build/$slug\"")
+            appendLine("rm -rf \"\$WORK\"")
+            appendLine("mkdir -p \"\$WORK/project\" \"$guestDistDir\" \"$guestOutCopy\"")
+            appendLine("cp -a \"$guestProjDir\"/. \"\$WORK/project/\" 2>/dev/null || true")
+            appendLine("cd \"\$WORK/project\"")
+            appendLine("KEYSTORE=\"/root/.android/debug.keystore\"")
+            appendLine("mkdir -p /root/.android")
+            appendLine("if [ ! -f \"\$KEYSTORE\" ] && command -v keytool >/dev/null 2>&1; then")
+            appendLine("  echo 'Generating debug keystore...'")
+            appendLine("  keytool -genkeypair -v -keystore \"\$KEYSTORE\" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US' >/dev/null 2>&1 || true")
+            appendLine("fi")
+            appendLine("BUILT_APK=\"\"")
+            appendLine("if [ -f './gradlew' ] && { [ -n \"\$ANDROID_HOME\" ] || [ -d '/root/android-sdk' ] || [ -d '/usr/lib/android-sdk' ]; }; then")
+            appendLine("  chmod +x ./gradlew")
+            appendLine("  export ANDROID_SDK_ROOT=\"\${ANDROID_HOME:-/usr/lib/android-sdk}\"")
+            appendLine("  ./gradlew assembleDebug --no-daemon")
+            appendLine("  BUILT_APK=\$(find app/build/outputs/apk -name '*.apk' 2>/dev/null | head -n 1)")
+            appendLine("elif command -v aapt >/dev/null 2>&1 && command -v javac >/dev/null 2>&1; then")
+            appendLine("  ANDROID_JAR=\$(find /usr/lib/android-sdk /root/android-sdk /usr/share -name 'android.jar' 2>/dev/null | head -n 1)")
+            appendLine("  if [ -z \"\$ANDROID_JAR\" ]; then")
+            appendLine("    echo 'error: android.jar not found. Tap Setup Local APK Tools below first.'")
+            appendLine("    exit 2")
+            appendLine("  fi")
+            appendLine("  mkdir -p \"\$WORK/gen\" \"\$WORK/obj\" \"\$WORK/bin\"")
+            appendLine("  MANIFEST=\$(find . -maxdepth 4 -name 'AndroidManifest.xml' 2>/dev/null | head -n 1)")
+            appendLine("  if [ -n \"\$MANIFEST\" ] && [ -f \"\$MANIFEST\" ]; then")
+            appendLine("    RES_DIR=\"\$(dirname \"\$MANIFEST\")/res\"")
+            appendLine("    JAVA_DIR=\"\$(dirname \"\$MANIFEST\")/java\"")
+            appendLine("  else")
+            appendLine("    mkdir -p \"\$WORK/min/res/values\" \"\$WORK/min/java\"")
+            appendLine("    MANIFEST=\"\$WORK/min/AndroidManifest.xml\"")
+            appendLine("    RES_DIR=\"\$WORK/min/res\"")
+            appendLine("    JAVA_DIR=\"\$WORK/min/java\"")
+            appendLine("    printf '<?xml version=\"1.0\" encoding=\"utf-8\"?><manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"$pkgId\" android:versionCode=\"1\" android:versionName=\"1.0\"><uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"34\"/><application android:label=\"$slug\"><activity android:name=\".MainActivity\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter></activity></application></manifest>' > \"\$MANIFEST\"")
+            appendLine("    PKG_PATH=\$(echo '$pkgId' | tr '.' '/')")
+            appendLine("    mkdir -p \"\$JAVA_DIR/\$PKG_PATH\"")
+            appendLine("    printf 'package $pkgId; import android.app.Activity; import android.os.Bundle; import android.widget.TextView; public class MainActivity extends Activity { @Override protected void onCreate(Bundle b) { super.onCreate(b); TextView tv = new TextView(this); tv.setText(\"$slug built with Donzyx IDE\"); tv.setTextSize(18f); tv.setPadding(48, 96, 48, 48); setContentView(tv); } }' > \"\$JAVA_DIR/\$PKG_PATH/MainActivity.java\"")
+            appendLine("  fi")
+            appendLine("  mkdir -p \"\$RES_DIR/values\"")
+            appendLine("  if [ ! -f \"\$RES_DIR/values/strings.xml\" ]; then")
+            appendLine("    printf '<?xml version=\"1.0\" encoding=\"utf-8\"?><resources><string name=\"app_name\">$slug</string></resources>' > \"\$RES_DIR/values/strings.xml\"")
+            appendLine("  fi")
+            appendLine("  echo '1/4 Packaging resources (aapt)...'")
+            appendLine("  aapt package -f -m -J \"\$WORK/gen\" -M \"\$MANIFEST\" -S \"\$RES_DIR\" -I \"\$ANDROID_JAR\"")
+            appendLine("  JAVA_FILES=\$(find \"\$WORK/gen\" \"\$JAVA_DIR\" -name '*.java' 2>/dev/null)")
+            appendLine("  if [ -z \"\$JAVA_FILES\" ]; then")
+            appendLine("    echo 'error: No .java source files found (Kotlin/Compose projects need Cloud Build or full Android SDK).'")
+            appendLine("    exit 3")
+            appendLine("  fi")
+            appendLine("  echo '2/4 Compiling Java sources (javac)...'")
+            appendLine("  javac -source 1.8 -target 1.8 -bootclasspath \"\$ANDROID_JAR\" -classpath \"\$ANDROID_JAR\" -d \"\$WORK/obj\" \$JAVA_FILES")
+            appendLine("  echo '3/4 Converting bytecode to DEX...'")
+            appendLine("  if command -v d8 >/dev/null 2>&1; then")
+            appendLine("    CLASS_FILES=\$(find \"\$WORK/obj\" -name '*.class')")
+            appendLine("    d8 --lib \"\$ANDROID_JAR\" --output \"\$WORK/bin\" \$CLASS_FILES")
+            appendLine("  elif command -v dx >/dev/null 2>&1; then")
+            appendLine("    dx --dex --output=\"\$WORK/bin/classes.dex\" \"\$WORK/obj\"")
+            appendLine("  else")
+            appendLine("    echo 'error: Neither d8 nor dx found. Tap Setup Local APK Tools first.'")
+            appendLine("    exit 4")
+            appendLine("  fi")
+            appendLine("  echo '4/4 Packaging, zipaligning & signing APK...'")
+            appendLine("  aapt package -f -M \"\$MANIFEST\" -S \"\$RES_DIR\" -I \"\$ANDROID_JAR\" -F \"\$WORK/bin/unsigned.apk\" \"\$WORK/bin\"")
+            appendLine("  if command -v zipalign >/dev/null 2>&1; then")
+            appendLine("    zipalign -f 4 \"\$WORK/bin/unsigned.apk\" \"\$WORK/bin/aligned.apk\"")
+            appendLine("  else")
+            appendLine("    cp \"\$WORK/bin/unsigned.apk\" \"\$WORK/bin/aligned.apk\"")
+            appendLine("  fi")
+            appendLine("  if command -v apksigner >/dev/null 2>&1; then")
+            appendLine("    apksigner sign --ks \"\$KEYSTORE\" --ks-pass pass:android --key-pass pass:android --out \"\$WORK/bin/$slug-debug.apk\" \"\$WORK/bin/aligned.apk\"")
+            appendLine("  elif command -v jarsigner >/dev/null 2>&1; then")
+            appendLine("    jarsigner -keystore \"\$KEYSTORE\" -storepass android -keypass android \"\$WORK/bin/aligned.apk\" androiddebugkey")
+            appendLine("    mv \"\$WORK/bin/aligned.apk\" \"\$WORK/bin/$slug-debug.apk\"")
+            appendLine("  else")
+            appendLine("    echo 'error: Neither apksigner nor jarsigner found. Tap Setup Local APK Tools first.'")
+            appendLine("    exit 5")
+            appendLine("  fi")
+            appendLine("  BUILT_APK=\"\$WORK/bin/$slug-debug.apk\"")
+            appendLine("else")
+            appendLine("  echo 'error: Local Android tools (javac + aapt) not installed yet. Tap Setup Local APK Tools below.'")
+            appendLine("  exit 5")
+            appendLine("fi")
+            appendLine("if [ -n \"\$BUILT_APK\" ] && [ -f \"\$BUILT_APK\" ]; then")
+            appendLine("  cp -f \"\$BUILT_APK\" \"$guestDistDir/$slug-debug.apk\"")
+            appendLine("  cp -f \"\$BUILT_APK\" \"$guestOutCopy/$slug-debug.apk\"")
+            appendLine("  echo \"✓ APK_READY: dist/$slug-debug.apk\"")
+            appendLine("else")
+            appendLine("  echo 'error: Build finished without producing an APK.'")
+            appendLine("  exit 6")
+            appendLine("fi")
+        }
 
         scope.launch {
-            val exit = container.terminalManager.executeCommand("bash", buildScript, pDir)
+            val exit = runApkProotCommand(distro, buildScript, pDir)
             buildingLocalApk = false
             scanTick++
             if (exit == 0) {
                 toolchainLog = "Signed APK ready in dist/$slug-debug.apk — tap Install APK below!"
                 onToast("Built & signed $slug-debug.apk!", false)
             } else {
-                toolchainLog = "Build failed (exit $exit). Open Terminal > bash tab to view compiler details."
-                onToast("APK build failed (exit $exit) — check Terminal output", true)
+                toolchainLog = "Build failed (exit $exit). Inspect the live Build Output below."
+                onToast("APK build failed (exit $exit)", true)
             }
         }
     }
@@ -875,16 +880,18 @@ fun ApkBuilderScreen(
                             DonzyxButton(
                                 text = "Check Tools",
                                 variant = ButtonVariant.Secondary,
+                                enabled = !buildingLocalApk,
                                 onClick = {
+                                    buildingLocalApk = true
+                                    buildOutputLines = listOf("Checking installed APK build tools in $verifiedDistro...")
                                     scope.launch {
-                                        projectDir?.let { container.terminalManager.bindProject(project?.id, it) }
-                                        container.terminalManager.executeCommand(
-                                            "bash",
-                                            "which java javac gradle aapt aapt2 d8 dx zipalign apksigner keytool || true; find /usr/lib/android-sdk /root/android-sdk -name android.jar 2>/dev/null || true",
+                                        runApkProotCommand(
+                                            verifiedDistro,
+                                            "for t in java javac aapt d8 dx zipalign apksigner jarsigner keytool gradle; do printf '%-10s: %s\n' \"\$t\" \"\$(which \$t 2>/dev/null || echo MISSING)\"; done; echo 'android.jar:' \$(find /usr/lib/android-sdk /root/android-sdk /usr/share -name android.jar 2>/dev/null | head -n 1)",
                                             projectDir
                                         )
-                                        toolchainLog = "Toolchain probe output sent to Terminal > bash tab."
-                                        onToast("Checked APK toolchain in Terminal", false)
+                                        buildingLocalApk = false
+                                        toolchainLog = "Tool check complete."
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -893,17 +900,20 @@ fun ApkBuilderScreen(
                                 text = "Setup Local APK Tools",
                                 variant = ButtonVariant.Secondary,
                                 leadingIcon = Icons.Rounded.Download,
+                                enabled = !buildingLocalApk,
                                 onClick = {
+                                    buildingLocalApk = true
+                                    buildOutputLines = listOf("Installing OpenJDK 17, aapt, d8/dx, zipalign & apksigner...")
                                     scope.launch {
-                                        projectDir?.let { container.terminalManager.bindProject(project?.id, it) }
                                         val installCmd = if (container.prootRuntime.isMuslDistro(verifiedDistro)) {
                                             "apk update && apk add --no-cache openjdk17 gradle android-tools"
                                         } else {
-                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner dalvik-exchange android-sdk-platform-23 gradle || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner gradle"
+                                            "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner dalvik-exchange android-sdk-platform-23 || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openjdk-17-jdk-headless aapt zipalign apksigner"
                                         }
-                                        container.terminalManager.executeCommand("bash", installCmd, projectDir)
-                                        toolchainLog = "Installing OpenJDK 17 + Android build tools in Terminal > bash tab..."
-                                        onToast("Started local APK toolchain setup in Terminal", false)
+                                        val exit = runApkProotCommand(verifiedDistro, installCmd, projectDir)
+                                        buildingLocalApk = false
+                                        toolchainLog = if (exit == 0) "Local APK tools ready!" else "Tool install exited with code $exit"
+                                        onToast(toolchainLog, exit != 0)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -912,14 +922,28 @@ fun ApkBuilderScreen(
                         if (toolchainLog.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Text(toolchainLog, style = MaterialTheme.typography.labelSmall, color = c.info)
-                            Spacer(Modifier.height(6.dp))
-                            DonzyxButton(
-                                text = "Open Project Terminal (Live Output)",
-                                variant = ButtonVariant.Secondary,
-                                leadingIcon = Icons.Rounded.Terminal,
-                                onClick = onOpenTerminal,
+                        }
+                        if (buildOutputLines.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = TermuxColors.Bg,
+                                border = BorderStroke(1.dp, Color(0xFF1F2937)),
                                 modifier = Modifier.fillMaxWidth()
-                            )
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("On-Device APK Build Output", style = MaterialTheme.typography.labelSmall, color = TermuxColors.Info)
+                                    Spacer(Modifier.height(4.dp))
+                                    buildOutputLines.takeLast(28).forEach { line ->
+                                        val color = when {
+                                            line.contains("error:", true) || line.contains("MISSING") || line.contains("failed", true) -> TermuxColors.Error
+                                            line.contains("✓") || line.contains("APK_READY") -> TermuxColors.Success
+                                            else -> TermuxColors.Output
+                                        }
+                                        Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = color)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1211,35 +1235,20 @@ fun StackConsoleScreen(
     val c = DonzyxThemeTokens.colors
     val container = LocalAppContainer.current
     val scope = rememberCoroutineScope()
-    val tabId = if (mode == "PYTHON") "python" else "cpp"
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
     val project = allProjects.firstOrNull { it.id == projectId } ?: allProjects.firstOrNull { it.stack == mode }
 
-    // Bind isolated per-project terminal workspace
-    LaunchedEffect(project?.id, project?.rootPath) {
-        container.terminalManager.bindProject(project?.id, project?.let { File(it.rootPath) })
-    }
-
-    val tabs by container.terminalManager.tabs.collectAsState()
-    val tab = tabs.firstOrNull { it.id == tabId }
-    var inputText by remember { mutableStateOf("") }
+    // Dedicated real compiler state (100% separate from Termux Terminal tabs!)
+    val compilerState by container.compilerEngine.stateFor(mode).collectAsState()
+    var stdinInput by remember { mutableStateOf("") }
+    val outputListState = rememberLazyListState()
 
     val verifiedDistro = container.terminalManager.resolvedDistroId()
     var pythonPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
     var pipPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
     var gppPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
     var clangPath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
-    var cmakePath by remember(verifiedDistro) { mutableStateOf<String?>(null) }
     var probing by remember(verifiedDistro) { mutableStateOf(false) }
-
-    var fixRunning by remember { mutableStateOf(false) }
-    var fixDone by remember { mutableStateOf(false) }
-    var fixFailed by remember { mutableStateOf(false) }
-    var fixStatus by remember { mutableStateOf("") }
-    var fixSteps by remember { mutableStateOf<List<String>>(emptyList()) }
-    var fixActiveIdx by remember { mutableIntStateOf(0) }
-    var fixSummary by remember { mutableStateOf("") }
-    var fixCanUndo by remember { mutableStateOf(container.aiAutoFixRunner.canUndo()) }
 
     val activeSourceFile = remember(targetFile, project, mode) {
         val clean = targetFile.trim().replace('\\', '/')
@@ -1252,254 +1261,288 @@ fun StackConsoleScreen(
         }
     }
 
-    LaunchedEffect(verifiedDistro, tab?.lastExitCode) {
+    LaunchedEffect(verifiedDistro, compilerState.phase) {
         if (verifiedDistro == null) {
-            pythonPath = null; pipPath = null; gppPath = null; clangPath = null; cmakePath = null
+            pythonPath = null; pipPath = null; gppPath = null; clangPath = null
             return@LaunchedEffect
         }
-        probing = true
-        if (mode == "PYTHON") {
-            pythonPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "python3")
-            pipPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "pip3")
-        } else {
-            gppPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "g++")
-            clangPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "clang++")
-            cmakePath = container.prootRuntime.probeGuestBinary(verifiedDistro, "cmake")
+        if (compilerState.phase == CompilerPhase.IDLE || compilerState.phase == CompilerPhase.SUCCESS) {
+            probing = true
+            if (mode == "PYTHON") {
+                pythonPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "python3")
+                pipPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "pip3")
+            } else {
+                gppPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "g++")
+                clangPath = container.prootRuntime.probeGuestBinary(verifiedDistro, "clang++")
+            }
+            probing = false
         }
-        probing = false
+    }
+
+    LaunchedEffect(compilerState.outputLines.size) {
+        if (compilerState.outputLines.isNotEmpty()) {
+            outputListState.animateScrollToItem(compilerState.outputLines.lastIndex)
+        }
     }
 
     val hasGpp = gppPath != null || clangPath != null
     val hasPython = pythonPath != null
 
-    val quickCmds = if (mode == "PYTHON") {
-        listOf("python3 --version", "pip3 list", "ls -la", "clear")
-    } else {
-        listOf("g++ --version | head -n 1", "cmake -B build && cmake --build build", "ls -la", "clear")
-    }
-
-    fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
-
-    fun runPrimary() {
-        val cwd = project?.let { File(it.rootPath) }
-        val srcQ = shellQuote(activeSourceFile)
-        val projSlug = (project?.name ?: "default").replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val cmd = if (mode == "PYTHON") {
-            "if [ -x /root/.donzyx_venvs/$projSlug/bin/python3 ]; then /root/.donzyx_venvs/$projSlug/bin/python3 -u $srcQ; elif [ -x .venv/bin/python3 ]; then .venv/bin/python3 -u $srcQ; else python3 -u $srcQ; fi"
-        } else {
-            val std = when (project?.cppStandard) {
-                "C++23" -> "23"
-                "C++17" -> "17"
-                else -> "20"
-            }
-            val isC = activeSourceFile.endsWith(".c", ignoreCase = true)
-            val compilerBin = when {
-                isC -> "gcc"
-                clangPath != null && gppPath == null -> "clang++"
-                else -> "g++"
-            }
-            val stdFlag = if (isC) "-std=c17" else "-std=c++$std"
-            "mkdir -p /tmp/donzyx_cpp_out && $compilerBin $stdFlag -Iinclude -Wall -Wextra $srcQ -o /tmp/donzyx_cpp_out/$projSlug && /tmp/donzyx_cpp_out/$projSlug"
-        }
-        scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
-    }
-
-    fun submitInput() {
-        val text = inputText
-        if (text.isEmpty()) return
-        inputText = ""
-        val cwd = project?.let { File(it.rootPath) }
+    fun runRealCompiler() {
+        val distro = verifiedDistro ?: return
+        val projDir = project?.let { File(it.rootPath) } ?: container.projectStorageManager.rootProjectsDir
+        val slug = project?.name ?: "default"
         scope.launch {
-            if (tab?.running == true) {
-                container.terminalManager.sendInput(tabId, text)
+            if (mode == "PYTHON") {
+                container.compilerEngine.runPython(distro, projDir, activeSourceFile, slug)
             } else {
-                container.terminalManager.executeCommand(tabId, text, cwd)
+                container.compilerEngine.compileAndRunCpp(
+                    distroId = distro,
+                    projectDir = projDir,
+                    relativeFile = activeSourceFile,
+                    projectSlug = slug,
+                    cppStandard = project?.cppStandard ?: "C++20",
+                    preferClang = clangPath != null && gppPath == null
+                )
             }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = if (mode == "PYTHON") "Python Interpreter" else "C++ Compiler & Run",
+            title = if (mode == "PYTHON") "Python 3 Real Runner" else "C/C++ Native Compiler",
             subtitle = "${project?.name ?: "Workspace"} • $activeSourceFile",
             onBack = onBack,
             actions = {
-                IconButton(onClick = { onOpenTerminal(tabId) }) {
-                    Icon(Icons.Rounded.Terminal, contentDescription = "Open in Full Terminal", tint = c.accent)
+                IconButton(onClick = { container.compilerEngine.clear(mode) }) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear Output", tint = c.textSecondary)
+                }
+                IconButton(onClick = { onOpenTerminal("bash") }) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = "Open Termux Shell", tint = c.accent)
                 }
             }
         )
+
         Column(modifier = Modifier.padding(DonzyxSpacing.md), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DonzyxCard(modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text(project?.name ?: "No $mode Project", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        Text(
+                            text = if (mode == "PYTHON") "Standalone Python Engine" else "Standalone GCC / Clang Compiler",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = c.textPrimary
+                        )
                         Text(
                             when {
                                 verifiedDistro == null -> "Linux RootFS not installed — install Ubuntu/Debian/Alpine in Setup."
                                 probing -> "Probing real binaries inside $verifiedDistro..."
-                                mode == "PYTHON" && hasPython -> "Real binary: $pythonPath${pipPath?.let { " + pip3" }.orEmpty()} ($verifiedDistro)"
-                                mode == "PYTHON" -> "python3 not found inside $verifiedDistro — tap Install below."
-                                hasGpp -> "Real compiler: ${gppPath ?: clangPath}${cmakePath?.let { " + cmake" }.orEmpty()} ($verifiedDistro)"
-                                else -> "g++ compiler not installed yet in $verifiedDistro — tap Install below."
+                                mode == "PYTHON" && hasPython -> "Binary: $pythonPath${pipPath?.let { " + pip3" }.orEmpty()} ($verifiedDistro)"
+                                mode == "PYTHON" -> "python3 not installed yet in $verifiedDistro."
+                                hasGpp -> "Compiler: ${gppPath ?: clangPath} • ${project?.cppStandard ?: "C++20"} ($verifiedDistro)"
+                                else -> "g++ compiler not installed yet in $verifiedDistro."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if ((mode == "PYTHON" && hasPython) || (mode == "CPP" && hasGpp)) c.success else c.warning
                         )
                     }
-                    tab?.lastExitCode?.let { code ->
-                        DonzyxBadge("Exit $code", color = if (code == 0) c.success else c.error)
+                    val statusColor = when (compilerState.phase) {
+                        CompilerPhase.SUCCESS -> c.success
+                        CompilerPhase.FAILED -> c.error
+                        CompilerPhase.COMPILING, CompilerPhase.RUNNING, CompilerPhase.INSTALLING -> c.info
+                        CompilerPhase.IDLE -> c.textMuted
                     }
+                    DonzyxBadge(compilerState.statusText, color = statusColor)
                 }
             }
+
             if (mode == "PYTHON" && verifiedDistro != null && !probing && !hasPython) {
                 DonzyxButton(
                     text = "Install Python 3 + pip3",
                     variant = ButtonVariant.Secondary,
                     leadingIcon = Icons.Rounded.Download,
+                    enabled = !compilerState.running,
                     onClick = {
                         val pkgCmd = container.prootRuntime.installPackagesCommand(
                             verifiedDistro,
                             "python3 python3-pip python3-venv",
                             "python3 py3-pip"
                         )
-                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
+                        scope.launch { container.compilerEngine.installToolchain("PYTHON", verifiedDistro, pkgCmd) }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
             if (mode == "CPP" && verifiedDistro != null && !probing && !hasGpp) {
                 DonzyxButton(
-                    text = "Install C++ Compiler (g++ + cmake + make)",
+                    text = "Install C++ Compiler (g++ + make + cmake)",
                     variant = ButtonVariant.Secondary,
                     leadingIcon = Icons.Rounded.Download,
+                    enabled = !compilerState.running,
                     onClick = {
                         val pkgCmd = container.prootRuntime.installPackagesCommand(
                             verifiedDistro,
                             "gcc g++ libc6-dev make cmake",
                             "gcc g++ musl-dev make cmake"
                         )
-                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
+                        scope.launch { container.compilerEngine.installToolchain("CPP", verifiedDistro, pkgCmd) }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (mode == "CPP" && verifiedDistro != null && !probing && hasGpp && cmakePath == null) {
-                DonzyxButton(
-                    text = "Install CMake (optional)",
-                    variant = ButtonVariant.Secondary,
-                    leadingIcon = Icons.Rounded.Download,
-                    onClick = {
-                        val pkgCmd = container.prootRuntime.installPackagesCommand(verifiedDistro, "cmake", "cmake")
-                        scope.launch { container.terminalManager.executeCommand(tabId, pkgCmd) }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+            // Structured Compiler Diagnostics Card (errors / warnings with line numbers)
+            if (compilerState.diagnostics.isNotEmpty()) {
+                DonzyxCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = c.error.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(10.dp)
+                ) {
+                    Text(
+                        "Compiler Diagnostics (${compilerState.diagnostics.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = c.error
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    compilerState.diagnostics.take(5).forEach { d ->
+                        Text(
+                            text = "${d.file}:${d.line} [${d.severity.uppercase()}] ${d.message}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (d.severity == "warning") c.warning else c.error
+                        )
+                    }
+                }
             }
         }
-        TermuxViewport(
-            lines = tab?.lines.orEmpty(),
-            running = tab?.running == true,
-            runningLabel = tab?.runningStatusLabel?.ifBlank { if (mode == "PYTHON") "Running Python..." else "Compiling C++..." } ?: "",
-            hasError = tab?.lastExitCode != null && tab.lastExitCode != 0,
-            fontSizeSp = 12.5f,
-            input = inputText,
-            onInputChange = { inputText = it },
-            onSubmit = ::submitInput,
-            onAskAi = {
-                container.pendingAiPrompt.value = container.terminalManager.buildAiErrorContext(tabId)
-                onAskAi()
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = DonzyxSpacing.md)
-        )
-        if (fixRunning || fixDone || fixFailed) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                TaskChecklistCard(
-                    title = "Quality Auto-Fix • $activeSourceFile",
-                    steps = fixSteps.ifEmpty {
-                        listOf(
-                            "Inject project context & RAG snippets",
-                            "Generate complete file (Attempt 1/3)",
-                            "Validate Quality Gate (<file_edit> & no TODOs)",
-                            "Apply safe edit & save Undo snapshot"
-                        )
-                    },
-                    activeStepIndex = fixActiveIdx,
-                    failed = fixFailed,
-                    completed = fixDone,
-                    statusDetail = fixStatus
-                )
-                if (fixSummary.isNotBlank() || fixCanUndo) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            fixSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (fixFailed) c.error else c.success,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (fixCanUndo) {
-                            TextButton(onClick = {
-                                if (container.aiAutoFixRunner.undoLastEdit()) {
-                                    fixCanUndo = false
-                                    fixDone = false
-                                    fixSummary = "Reverted last Auto-Fix edit."
-                                }
-                            }) {
-                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Undo")
+
+        // Dedicated Standalone Compiler Output Console (separate from Termux Terminal)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF0A0D14),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = DonzyxSpacing.md)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = outputListState,
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    contentPadding = PaddingValues(bottom = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (compilerState.outputLines.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (mode == "PYTHON") "Tap 'Run' below to execute $activeSourceFile with real python3."
+                                else "Tap 'Compile & Run' below to compile $activeSourceFile with g++ and execute the native binary.",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+                    } else {
+                        items(compilerState.outputLines, key = { it.id }) { line ->
+                            val color = when (line.kind) {
+                                OutputStreamKind.SYSTEM -> Color(0xFF38BDF8)
+                                OutputStreamKind.STDERR -> Color(0xFFF87171)
+                                OutputStreamKind.WARNING -> Color(0xFFFBBF24)
+                                OutputStreamKind.SUCCESS -> Color(0xFF4ADE80)
+                                OutputStreamKind.STDOUT -> Color(0xFFF8FAFC)
                             }
+                            Text(
+                                text = line.text,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = color
+                            )
+                        }
+                    }
+                    if (compilerState.running) {
+                        item(key = "__compiler_spinner__") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
+                                Text(compilerState.statusText, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF38BDF8))
+                            }
+                        }
+                    }
+                }
+
+                if (compilerState.exitCode != null && compilerState.exitCode != 0) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF450A0A),
+                        border = BorderStroke(1.dp, TermuxColors.Error),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .clickable {
+                                container.pendingAiPrompt.value = container.compilerEngine.buildAiFixPrompt(mode)
+                                onAskAi()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = "Ask AI Fix", tint = TermuxColors.Error, modifier = Modifier.size(14.dp))
+                            Text("Ask AI • Fix Error", style = MaterialTheme.typography.labelSmall, color = TermuxColors.Error)
                         }
                     }
                 }
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            quickCmds.forEach { cmd ->
-                Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.sm),
-                    color = c.surfaceElevated,
-                    border = BorderStroke(1.dp, c.border),
-                    modifier = Modifier.clickable {
-                        val cwd = project?.let { File(it.rootPath) }
-                        scope.launch { container.terminalManager.executeCommand(tabId, cmd, cwd) }
-                    }
-                ) {
-                    Text(cmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-            if (tab?.running == true) {
-                Surface(
-                    shape = RoundedCornerShape(DonzyxRadii.sm),
-                    color = c.errorContainer,
-                    border = BorderStroke(1.dp, c.error),
-                    modifier = Modifier.clickable { container.terminalManager.cancelRunning(tabId) }
-                ) {
-                    Text("CTRL+C", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = c.error, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-        }
-        Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
-                DonzyxButton("Terminal", variant = ButtonVariant.Secondary, leadingIcon = Icons.Rounded.Terminal, onClick = { onOpenTerminal(tabId) })
-                DonzyxButton(
-                    text = when {
-                        tab?.running == true -> if (mode == "PYTHON") "Running..." else "Compiling..."
-                        mode == "PYTHON" -> "Run ${activeSourceFile.substringAfterLast('/')}"
-                        else -> "Compile & Run"
-                    },
-                    loading = tab?.running == true,
-                    leadingIcon = Icons.Rounded.PlayArrow,
-                    enabled = tab?.running != true,
-                    onClick = ::runPrimary,
+
+        // Interactive Program Standard Input (stdin) bar while program is running
+        if (compilerState.running) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DonzyxSpacing.md, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DonzyxTextField(
+                    value = stdinInput,
+                    onValueChange = { stdinInput = it },
+                    label = "Program stdin (for input() / cin)",
                     modifier = Modifier.weight(1f)
                 )
+                DonzyxButton(
+                    text = "Send",
+                    onClick = {
+                        val txt = stdinInput
+                        stdinInput = ""
+                        scope.launch { container.compilerEngine.sendStdin(mode, txt) }
+                    }
+                )
+            }
+        }
+
+        Surface(color = c.surface, border = BorderStroke(1.dp, c.borderSubtle)) {
+            Row(modifier = Modifier.fillMaxWidth().padding(DonzyxSpacing.md), horizontalArrangement = Arrangement.spacedBy(DonzyxSpacing.sm)) {
+                if (compilerState.running) {
+                    DonzyxButton(
+                        text = "Stop",
+                        variant = ButtonVariant.Destructive,
+                        leadingIcon = Icons.Rounded.Stop,
+                        onClick = { container.compilerEngine.stop(mode) },
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    DonzyxButton(
+                        text = if (mode == "PYTHON") "Run ${activeSourceFile.substringAfterLast('/')}" else "Compile & Run",
+                        leadingIcon = Icons.Rounded.PlayArrow,
+                        enabled = verifiedDistro != null,
+                        onClick = ::runRealCompiler,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -1553,11 +1596,11 @@ fun TerminalScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(c.background)) {
         DonzyxTopBar(
-            title = "${activeTab.distroName}:${activeTab.displayPath}",
+            title = "u0_donzyx@${activeTab.distroName}:~/${activeTab.displayPath}",
             subtitle = if (activeTab.running) {
                 "${activeProject?.name ?: "Global"} • ${activeTab.runningStatusLabel.ifBlank { "Running..." }}"
             } else {
-                "Project Terminal: ${activeProject?.name ?: "Global Workspace"} • ${activeTab.title}"
+                "Termux Shell • ${activeProject?.name ?: "Global Workspace"} • ${activeTab.title}"
             },
             actions = {
                 if (allProjects.size > 1) {

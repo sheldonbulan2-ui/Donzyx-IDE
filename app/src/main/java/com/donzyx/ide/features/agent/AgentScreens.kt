@@ -135,6 +135,7 @@ import com.donzyx.ide.engine.ai.DiffLineKind
 import com.donzyx.ide.engine.ai.ImageAttachment
 import com.donzyx.ide.engine.ai.ResolvedTurnConfig
 import com.donzyx.ide.engine.builders.ProjectScaffolder
+import com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop
 import com.donzyx.ide.engine.phonecontrol.PhoneControlForegroundService
 import com.donzyx.ide.engine.phonecontrol.PhoneControlOverlayManager
 import com.donzyx.ide.features.dashboard.DonzyxBottomNav
@@ -162,6 +163,9 @@ fun AiChatScreen(
     val settings by container.settingsStore.settings.collectAsState(initial = AppSettings())
     val turnState by container.chatTurnController.state.collectAsState()
     val threadId = turnState.activeThreadId
+    val pcRunning by container.phoneControlRunning.collectAsState()
+    val pcStatus by container.phoneControlStatus.collectAsState()
+    val pcResultEvent by container.phoneControlResultEvent.collectAsState()
 
     val customProviders by container.database.customApiProviderDao().observeAll().collectAsState(initial = emptyList())
     val allProjects by container.database.projectDao().observeAll().collectAsState(initial = emptyList())
@@ -236,7 +240,6 @@ fun AiChatScreen(
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showFolderChooser by remember { mutableStateOf(false) }
     var showFolderTree by remember { mutableStateOf(false) }
-    var phoneControlMode by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -540,6 +543,34 @@ fun AiChatScreen(
         attachFromUri(uri, "camera")
     }
 
+    // Post Phone Control completion summary right back into the active AI Chat thread
+    LaunchedEffect(pcResultEvent) {
+        val evt = pcResultEvent ?: return@LaunchedEffect
+        container.phoneControlResultEvent.value = null
+        val (_, goal, summary) = evt
+        val activeTid = turnState.activeThreadId ?: run {
+            val newTid = UUID.randomUUID().toString()
+            container.database.chatDao().upsertThread(
+                com.donzyx.ide.core.data.database.ChatThreadEntity(
+                    id = newTid,
+                    projectId = chatProjectScopeKey,
+                    title = "Phone: ${goal.take(36)}",
+                    modelId = resolvedActiveProvider?.modelId ?: settings.activeModelId
+                )
+            )
+            container.chatTurnController.openThread(newTid)
+            newTid
+        }
+        container.database.chatDao().upsertMessage(
+            ChatMessageEntity(
+                id = UUID.randomUUID().toString(),
+                threadId = activeTid,
+                role = "assistant",
+                content = "**Phone Control Result** — *$goal*\n\n$summary"
+            )
+        )
+    }
+
     fun openCameraSafe() {
         mainHandler.postDelayed({ bridge.capturePhotoForChat() }, 120L)
     }
@@ -562,8 +593,31 @@ fun AiChatScreen(
         if (!container.overlayThemePrefs.isPhoneControlEnabled) {
             container.overlayThemePrefs.setPhoneControlEnabled(true)
         }
+        scope.launch {
+            val activeTid = turnState.activeThreadId ?: run {
+                val newTid = UUID.randomUUID().toString()
+                container.database.chatDao().upsertThread(
+                    com.donzyx.ide.core.data.database.ChatThreadEntity(
+                        id = newTid,
+                        projectId = chatProjectScopeKey,
+                        title = "Phone: ${goal.take(36)}",
+                        modelId = resolvedActiveProvider?.modelId ?: settings.activeModelId
+                    )
+                )
+                container.chatTurnController.openThread(newTid)
+                newTid
+            }
+            container.database.chatDao().upsertMessage(
+                ChatMessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    threadId = activeTid,
+                    role = "user",
+                    content = goal
+                )
+            )
+        }
         PhoneControlForegroundService.startSession(context, goal)
-        onToast("Phone Control started: $goal", false)
+        onToast("Phone Control executing: $goal", false)
     }
 
     fun sendMessage(retryText: String? = null) {
@@ -572,10 +626,11 @@ fun AiChatScreen(
         val imagesSnapshot = if (retryText != null) emptyList() else pendingImages.toList()
         if (text.isEmpty() && imagesSnapshot.isEmpty()) return
 
-        // Direct Phone Control trigger from AI Chat (/phone <goal> or Phone Control toggle active)
+        // Automatic Phone Control routing when enabled in Phone Control Settings (no floating icon or Phone button needed)
         val isSlashPhone = text.startsWith("/phone", ignoreCase = true)
-        if (isSlashPhone || (phoneControlMode && imagesSnapshot.isEmpty())) {
-            val goal = if (isSlashPhone) text.removePrefix("/phone").removePrefix("/Phone").trim() else text
+        val pcEnabledAuto = container.overlayThemePrefs.isPhoneControlEnabled
+        if (isSlashPhone || (pcEnabledAuto && imagesSnapshot.isEmpty() && PhoneControlAgentLoop.isLikelyPhoneCommand(text))) {
+            val goal = if (isSlashPhone) text.replaceFirst(Regex("(?i)^/phone\\s*"), "").trim() else text
             if (retryText == null) {
                 prompt = ""
                 voiceBaseText = ""
@@ -650,7 +705,7 @@ fun AiChatScreen(
                         protocol = cfg.protocol,
                         systemPrompt = cfg.systemPrompt,
                         temperature = cfg.temperature,
-                        maxTokens = 8192
+                        maxTokens = 12288
                     ),
                     history = history,
                     images = imgs,
@@ -1134,24 +1189,61 @@ fun AiChatScreen(
                         streamingText.isNotBlank() || phase.contains("stream") || phase.contains("think") -> 1
                         else -> 0
                     }
+                    val streamHasOwnTaskUi = streamingText.contains("[TASK_BOX]", true) || streamingText.contains("[STATUS]", true)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TaskChecklistCard(
-                            title = if (activeProject != null) "Donzyx AI • ${activeProject.name}" else "Donzyx AI • Working",
-                            steps = listOf(
-                                if (activeProject != null) "Analyzed ${activeProject.name} (${projectFiles.size} files)" else "Prepared prompt context",
-                                "Deep reasoning & architecture planning",
-                                "Streaming response & workspace file edits"
-                            ),
-                            activeStepIndex = activeStep,
-                            statusDetail = turnState.phaseLabel.ifBlank { "Thinking..." }
-                        )
+                        if (!streamHasOwnTaskUi) {
+                            TaskChecklistCard(
+                                title = if (activeProject != null) "Donzyx AI • ${activeProject.name}" else "Donzyx AI • Working",
+                                steps = listOf(
+                                    if (activeProject != null) "Inspect ${activeProject.name} (${projectFiles.size} files)" else "Analyze prompt",
+                                    "Deep reasoning & architecture planning",
+                                    "Stream response & workspace edits"
+                                ),
+                                activeStepIndex = activeStep,
+                                statusDetail = turnState.phaseLabel.ifBlank { "Thinking..." }
+                            )
+                        }
                         if (streamingText.isNotBlank()) {
                             FormattedAiMessage(rawContent = streamingText, onToast = onToast)
                         }
                     }
+                }
+            }
+        }
+
+        // Live Phone Control progress bar synced inside AI Chat
+        if (pcRunning) {
+            Surface(
+                color = c.info.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, c.info.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    PulsingStatusDot(color = c.info, size = 8.dp)
+                    Text(
+                        text = pcStatus.ifBlank { "Phone Control active..." },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Stop",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = c.error,
+                        modifier = Modifier.clickable {
+                            PhoneControlForegroundService.stopSession(context)
+                            onToast("Stopped Phone Control", false)
+                        }
+                    )
                 }
             }
         }
@@ -1379,30 +1471,6 @@ fun AiChatScreen(
                         }
                     }
 
-                    // Phone Control quick mode toggle inside AI Chat
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (phoneControlMode) c.accent.copy(alpha = 0.16f) else Color.Transparent,
-                        border = BorderStroke(1.dp, if (phoneControlMode) c.accent else c.borderSubtle),
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clickable {
-                                phoneControlMode = !phoneControlMode
-                                onToast(
-                                    if (phoneControlMode) "Phone Control Mode ON — type any phone task"
-                                    else "Back to normal AI Chat",
-                                    false
-                                )
-                            }
-                    ) {
-                        Text(
-                            text = if (phoneControlMode) "Phone ON" else "Phone",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (phoneControlMode) c.accent else c.textSecondary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
-                    }
-
                     // Inline Live Voice Microphone toggle
                     IconButton(
                         onClick = ::toggleInlineVoice,
@@ -1483,10 +1551,7 @@ fun AiChatScreen(
                                     showAttachSheet = false
                                     when (title) {
                                         "Choose Folder" -> showFolderChooser = true
-                                        "Phone Control" -> {
-                                            phoneControlMode = true
-                                            onToast("Phone Control Mode ON — type or speak any task!", false)
-                                        }
+                                        "Phone Control" -> onNavigate(Routes.PHONE_CONTROL)
                                         "Project Files" -> onNavigate(Routes.explorer(activeProject?.id ?: "active"))
                                         "Upload Image" -> openGallerySafe()
                                         "Take Photo" -> openCameraSafe()

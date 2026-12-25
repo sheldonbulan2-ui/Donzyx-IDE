@@ -201,15 +201,30 @@ class V3OverhaulUnitTest {
 
     @Test
     fun donzyxProtocol_parsesTaskBoxAuditReportAndSystemPrompt() {
+        // Casual greetings must NOT trigger coding / [TASK_BOX]
+        assertTrue(AiAgentOrchestrator.isConversationalPrompt("hi"))
+        assertTrue(AiAgentOrchestrator.isConversationalPrompt("kumusta"))
+        assertFalse(AiAgentOrchestrator.isConversationalPrompt("build a pos app with database"))
+
+        val hiPrompt = AiAgentOrchestrator.buildDeepThinkingSystemPrompt(
+            projectName = "demo-web",
+            stack = "WEB",
+            projectRoot = null,
+            entryFile = null,
+            userPrompt = "hi"
+        )
+        assertTrue(hiPrompt.contains("DO NOT output [STATUS]"))
+
         val sysPrompt = AiAgentOrchestrator.buildDeepThinkingSystemPrompt(
             projectName = "demo-web",
             stack = "WEB",
             projectRoot = null,
-            entryFile = null
+            entryFile = null,
+            userPrompt = "build an inventory system with database"
         )
         assertTrue(sysPrompt.contains("[TASK_BOX]"))
         assertTrue(sysPrompt.contains("[AUDIT_REPORT]"))
-        assertTrue(sysPrompt.contains("[STATUS]"))
+        assertTrue(sysPrompt.contains("Third Normal Form (3NF)"))
 
         val (title, mode, items) = parseTaskBoxBody(
             """
@@ -229,5 +244,34 @@ class V3OverhaulUnitTest {
         assertEquals("PASSED_WITH_WARNINGS", parseAuditReportStatus("Overall Status: PASSED_WITH_WARNINGS"))
         assertEquals("FAILED", parseAuditReportStatus("Overall Status: FAILED"))
         assertEquals("PASSED", parseAuditReportStatus("Overall Status: PASSED"))
+    }
+
+    @Test
+    fun phoneControl_safetyGuardAndSettleDelay_avoidFalsePositives() {
+        // Page text containing "pay" or "bank" should NOT trigger confirmation for a scroll/search action
+        val scrollRes = com.donzyx.ide.engine.phonecontrol.SafetyGuard.evaluate(
+            false, "", "swipe", "", "Scroll down feed", "[{\"t\":\"How to pay bank bills online\"}]"
+        )
+        assertFalse(scrollRes.requiresConfirmation)
+
+        val searchRes = com.donzyx.ide.engine.phonecontrol.SafetyGuard.evaluate(
+            false, "", "search_web", "best bank rates", "Searching Google", "[{\"t\":\"erase\"}]"
+        )
+        assertFalse(searchRes.requiresConfirmation)
+
+        // Direct tap on a payment button MUST still require confirmation
+        val payTapRes = com.donzyx.ide.engine.phonecontrol.SafetyGuard.evaluate(
+            false, "", "tap", "Confirm Purchase", "Tapping Pay Now", "[]"
+        )
+        assertTrue(payTapRes.requiresConfirmation)
+
+        assertEquals(1350L, com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.computeSettleDelayMs("launch_app"))
+        assertEquals(1350L, com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.computeSettleDelayMs("play_media"))
+        assertEquals(1000L, com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.computeSettleDelayMs("type_and_submit"))
+
+        assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("play lofi beats on youtube"))
+        assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("inspect current screen"))
+        assertFalse(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("hi"))
+        assertFalse(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("build a php app with database"))
     }
 }
