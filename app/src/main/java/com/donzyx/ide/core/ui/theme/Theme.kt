@@ -20,7 +20,7 @@ import com.donzyx.ide.core.data.datastore.AccentPreset
 import com.donzyx.ide.core.data.datastore.EditorFont
 import com.donzyx.ide.core.data.datastore.ThemeMode
 
-val LocalDonzyxColors = staticCompositionLocalOf { darkPalette(Color(0xFF4F46E5)) }
+val LocalDonzyxColors = staticCompositionLocalOf { darkPalette(Color(0xFF16796C)) }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 val LocalEditorFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 

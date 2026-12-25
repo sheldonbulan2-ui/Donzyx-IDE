@@ -1,13 +1,12 @@
 {
-  "latestVersion": "3.3.0-stable",
-  "latestVersionCode": 1135,
+  "latestVersion": "3.3.1-stable",
+  "latestVersionCode": 1136,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-25",
-  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.3.0-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.3.1-release.apk",
   "changelog": [
-    "Android 11+ Zero-Popup Vision via AccessibilityService.takeScreenshot() — Phone Control sees the screen visually without Shizuku and without repeated MediaProjection consent popups",
-    "Semantic tap_text & tap_id clicking + 150-node interactive-first UI tree so bottom buttons in heavy apps are never truncated or missed by pixel drift",
-    "Fast Action Batching (up to 4 chained actions per AI turn), LAST_ACTION_RESULT self-healing feedback, and extra system intents (open_notifications, open_quick_settings, share_text, dial_number, return_to_ide)",
-    "Auto-Return to Donzyx IDE after inspect_screen/completion, Pause/Resume + STOP buttons in the persistent notification (zero floating icon), Banking/Password App Privacy Blocklist, and upgraded Taglish + English intent routing"
+    "Updated UI Theme, Design Tokens, and Home Dashboard layout (Theme.kt, Tokens.kt, HomeDashboardScreen.kt)",
+    "Includes all v3.3.0 Phone Control upgrades: Android 11+ Zero-Popup Vision via AccessibilityService.takeScreenshot(), semantic tap_text/tap_id, 150-node UI tree, Fast Action Batching, Auto-Return to IDE, notification PAUSE/RESUME/STOP, and Privacy Blocklist",
+    "Includes upgraded Full-Stack 3NF AI Chat, standalone Python & C/C++ compilers, pure Termux bash shell, and fixed On-Device APK Builder"
   ]
 }

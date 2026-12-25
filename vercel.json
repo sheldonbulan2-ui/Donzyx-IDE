@@ -17,10 +17,10 @@
       ]
     },
     {
-      "source": "/releases/Donzyx-IDE-v3\\.3\\.0-release\\.apk",
+      "source": "/releases/Donzyx-IDE-v3\\.3\\.1-release\\.apk",
       "headers": [
         { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
-        { "key": "Content-Disposition", "value": "attachment; filename=\"Donzyx-IDE-v3.3.0-release.apk\"" }
+        { "key": "Content-Disposition", "value": "attachment; filename=\"Donzyx-IDE-v3.3.1-release.apk\"" }
       ]
     },
     {

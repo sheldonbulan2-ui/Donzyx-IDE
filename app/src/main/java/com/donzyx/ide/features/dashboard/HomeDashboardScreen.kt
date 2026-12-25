@@ -3,6 +3,11 @@ package com.donzyx.ide.features.dashboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -303,47 +308,11 @@ fun HomeDashboardScreen(
                     }
                 }
 
-                // Hero CTA card matching Reference (7)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(DonzyxRadii.lg))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(c.accent, Color(0xFF7C3AED))
-                            )
-                        )
-                        .clickable { onNavigate(Routes.PROJECT_TYPE) }
-                        .padding(DonzyxSpacing.xl)
-                ) {
-                    Column {
-                        Text(
-                            "Start a new project or chat with Donzyx AI",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Create Full Web, Android APK, Python, or C++ projects directly on your phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.88f)
-                        )
-                        Spacer(Modifier.height(DonzyxSpacing.lg))
-                        Surface(
-                            shape = RoundedCornerShape(DonzyxRadii.md),
-                            color = Color.White,
-                            modifier = Modifier.clickable { onNavigate(Routes.PROJECT_TYPE) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFF0B0D14), modifier = Modifier.size(18.dp))
-                                Text("Create New Project", style = MaterialTheme.typography.labelLarge, color = Color(0xFF0B0D14))
-                            }
-                        }
-                    }
+                WorkspaceHero(onCreate = { onNavigate(Routes.PROJECT_TYPE) })
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Project templates", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                    Text("Choose a starting point for your workspace.", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                 }
 
                 // 2x2 Stack Quick-Create Grid
@@ -428,6 +397,57 @@ fun HomeDashboardScreen(
             }
 
             DonzyxBottomNav(currentRoute = Routes.HOME, onNavigate = onNavigate)
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceHero(onCreate: () -> Unit) {
+    val c = DonzyxThemeTokens.colors
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(Brush.linearGradient(listOf(Color(0xFF173D38), Color(0xFF102724))))
+            .border(1.dp, Color(0xFF376059), shape)
+    ) {
+        Canvas(Modifier.align(Alignment.TopEnd).size(126.dp)) {
+            val w = size.width
+            val h = size.height
+            val line = Color(0xFF64C8AF)
+            for (i in 0..6) {
+                val inset = w * (0.04f + i * 0.052f)
+                val path = Path().apply {
+                    moveTo(w * 0.52f, inset)
+                    lineTo(w - inset, h * 0.30f)
+                    lineTo(w - inset, h * 0.65f)
+                    lineTo(w * 0.52f, h - inset)
+                    lineTo(inset, h * 0.65f)
+                    lineTo(inset, h * 0.30f)
+                    close()
+                }
+                drawPath(path, line.copy(alpha = 0.12f + i * 0.035f), style = Stroke(1.3.dp.toPx()))
+            }
+            drawLine(line, Offset(w * 0.42f, h * 0.48f), Offset(w * 0.34f, h * 0.55f), 2.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(line, Offset(w * 0.59f, h * 0.48f), Offset(w * 0.67f, h * 0.55f), 2.dp.toPx(), cap = StrokeCap.Round)
+        }
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text("WORKSPACE", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8CDEC7))
+            Spacer(Modifier.height(10.dp))
+            Text("Build something\nnew.", style = MaterialTheme.typography.headlineMedium, color = Color(0xFFEFF9F4))
+            Spacer(Modifier.height(8.dp))
+            Text("Start a project on your device.", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB4D3C9))
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                onClick = onCreate,
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFB8EBD6),
+                contentColor = Color(0xFF12362D)
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Create New Project", style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
     }
 }
