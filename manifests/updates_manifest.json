@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.2.0-stable",
-  "latestVersionCode": 1134,
+  "latestVersion": "3.3.0-stable",
+  "latestVersionCode": 1135,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-25",
-  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.2.0-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.3.0-release.apk",
   "changelog": [
-    "Zero-clutter Phone Control driven directly from AI Chat: removed floating icon & composer Phone button; when Phone Control is enabled, commands in AI Chat (play media/YouTube, search, inspect screen, settings, alarms, taps, scrolls) run automatically with live progress & completion report in chat",
-    "Fixed AI Chat bugs & upgraded full-stack quality: casual greetings like 'hi' no longer trigger code/task boxes, eliminated duplicate Task Boxes during streaming, raised output budget to 12K tokens, and enforced complete multi-file generation with Full 3NF Normalized Database schemas (PRIMARY/FOREIGN KEYs, junction tables, constraints & seed data)",
-    "Standalone Real Python & C/C++ Compilers (RealCompilerEngine): completely separated from Terminal with live compile/run timing, parsed error diagnostics, interactive stdin, and Ask AI Fix; cleaned up Terminal into a pure Termux-like Linux bash shell",
-    "Fixed On-Device APK Builder with clean shell execution, automatic res/values/strings.xml generation, live embedded Build Console, and smarter SafetyGuard + Accessibility ACTION_IME_ENTER"
+    "Android 11+ Zero-Popup Vision via AccessibilityService.takeScreenshot() — Phone Control sees the screen visually without Shizuku and without repeated MediaProjection consent popups",
+    "Semantic tap_text & tap_id clicking + 150-node interactive-first UI tree so bottom buttons in heavy apps are never truncated or missed by pixel drift",
+    "Fast Action Batching (up to 4 chained actions per AI turn), LAST_ACTION_RESULT self-healing feedback, and extra system intents (open_notifications, open_quick_settings, share_text, dial_number, return_to_ide)",
+    "Auto-Return to Donzyx IDE after inspect_screen/completion, Pause/Resume + STOP buttons in the persistent notification (zero floating icon), Banking/Password App Privacy Blocklist, and upgraded Taglish + English intent routing"
   ]
 }

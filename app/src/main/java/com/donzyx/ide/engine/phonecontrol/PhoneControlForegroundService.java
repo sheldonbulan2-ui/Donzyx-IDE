@@ -31,6 +31,7 @@ public class PhoneControlForegroundService extends Service {
     public static final int NOTIFICATION_ID = 9412;
     public static final String ACTION_START = "com.donzyx.ide.PHONE_CONTROL_START";
     public static final String ACTION_STOP = "com.donzyx.ide.PHONE_CONTROL_STOP";
+    public static final String ACTION_TOGGLE_PAUSE = "com.donzyx.ide.PHONE_CONTROL_TOGGLE_PAUSE";
     public static final String EXTRA_GOAL = "extra_goal";
 
     public static void startSession(Context context, String goal) {
@@ -72,12 +73,22 @@ public class PhoneControlForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (ACTION_TOGGLE_PAUSE.equals(action)) {
+            boolean nextPaused = !container.getPhoneControlAgentLoop().isPaused();
+            container.getPhoneControlAgentLoop().setPaused(nextPaused);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIFICATION_ID, buildNotification(nextPaused));
+            }
+            return START_STICKY;
+        }
+
         if (!container.getOverlayThemePrefs().isPhoneControlEnabled()) {
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        Notification notification = buildNotification();
+        Notification notification = buildNotification(false);
         int fgsType = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
@@ -190,10 +201,16 @@ public class PhoneControlForegroundService extends Service {
         }
     }
 
-    private Notification buildNotification() {
+    private Notification buildNotification(boolean paused) {
         Intent openIntent = new Intent(this, MainActivity.class);
         PendingIntent openPi = PendingIntent.getActivity(
                 this, 0, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Intent pauseIntent = new Intent(this, PhoneControlForegroundService.class).setAction(ACTION_TOGGLE_PAUSE);
+        PendingIntent pausePi = PendingIntent.getService(
+                this, 2, pauseIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
@@ -205,10 +222,11 @@ public class PhoneControlForegroundService extends Service {
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
-                .setContentTitle("Phone Control Active")
-                .setContentText("Zero-retention RAM-only session • Double Vol-Down or Esc to stop")
+                .setContentTitle(paused ? "Phone Control Paused" : "Phone Control Active")
+                .setContentText("RAM-only vision • Pause/Stop here or Double Vol-Down")
                 .setContentIntent(openPi)
                 .setOngoing(true)
+                .addAction(paused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause, paused ? "RESUME" : "PAUSE", pausePi)
                 .addAction(android.R.drawable.ic_delete, "STOP", stopPi)
                 .build();
     }

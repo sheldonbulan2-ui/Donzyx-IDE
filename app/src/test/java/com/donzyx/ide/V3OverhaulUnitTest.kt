@@ -271,7 +271,27 @@ class V3OverhaulUnitTest {
 
         assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("play lofi beats on youtube"))
         assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("inspect current screen"))
+        assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("tingnan mo kung ano nasa screen"))
+        assertTrue(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("buksan mo ang youtube"))
         assertFalse(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("hi"))
         assertFalse(com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.isLikelyPhoneCommand("build a php app with database"))
+
+        // Action batching parser test
+        val batched = com.donzyx.ide.engine.phonecontrol.PhoneControlAgentLoop.parseActionBatch(
+            """
+            {
+              "thought": "Tap search bar then submit query",
+              "hud_text": "Searching YouTube",
+              "actions": [
+                {"type": "tap_text", "text": "Search"},
+                {"type": "wait", "duration_ms": 300},
+                {"type": "type_and_submit", "text": "lofi hip hop"}
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals(3, batched.size)
+        assertEquals("tap_text", batched[0].type)
+        assertEquals("type_and_submit", batched[2].type)
     }
 }

@@ -239,8 +239,10 @@ public class PhoneControlAgentLoop {
         int lastScreenHash = 0;
         int stuckCount = 0;
         String pendingParseError = "";
+        String lastActionResult = "None yet.";
         String finalSummary = "Reached step limit without final confirmation.";
         boolean succeeded = false;
+        boolean shouldReturnToIde = false;
 
         overlayManager.setGlowState(EdgeGlowOverlayView.GlowState.ACTIVE);
         notifyState(true, "Starting: " + activeGoal);
@@ -253,6 +255,7 @@ public class PhoneControlAgentLoop {
                     recentHistory.clear();
                     stuckCount = 0;
                     pendingParseError = "";
+                    lastActionResult = "Steered to new goal.";
                     emitStatus(true, "Steering: " + steer);
                 }
 
@@ -265,11 +268,19 @@ public class PhoneControlAgentLoop {
                 }
 
                 emitStatus(true, "Step " + step + "/" + MAX_STEPS + ": Observing screen...");
-                ScreenVisionCaptureManager.ScreenSnapshot snap = captureManager.captureEphemeral();
+                ScreenVisionCaptureManager.ScreenSnapshot snap = captureManager.captureEphemeral(themePrefs);
                 String activePkg = "";
                 PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
                 if (acc != null) {
                     activePkg = acc.getActivePackageName();
+                }
+
+                if (snap.blockedByPrivacy) {
+                    snap.clear();
+                    finalSummary = "Paused for privacy: protected app (" + activePkg + ") is in the foreground.";
+                    emitStatus(true, "Privacy Guard: " + activePkg + " is protected");
+                    setPaused(true);
+                    break;
                 }
 
                 int curHash = (activePkg + "|" + snap.uiTreeJson).hashCode();
@@ -283,7 +294,7 @@ public class PhoneControlAgentLoop {
                 long settleMs = 650L;
                 try {
                     String stuckWarning = stuckCount >= 2
-                            ? "Screen did not change after the last " + stuckCount + " action(s). Try a completely different action (scroll, press back, direct search_web/search_youtube/open_settings intent, or tap another element)."
+                            ? "Screen did not change after the last " + stuckCount + " action(s). Try a completely different action (tap_text, scroll_down, press back, direct search_web/search_youtube/open_settings intent, or tap another element)."
                             : "";
 
                     String rawReply = callVisionProvider(
@@ -293,59 +304,75 @@ public class PhoneControlAgentLoop {
                             activePkg,
                             installedApps,
                             recentHistory,
+                            lastActionResult,
                             stuckWarning,
                             pendingParseError
                     );
                     pendingParseError = "";
 
-                    ParsedAction parsed = parseActionJson(rawReply);
-                    if (parsed == null) {
+                    List<ParsedAction> batch = parseActionBatch(rawReply);
+                    if (batch.isEmpty()) {
                         pendingParseError = "Previous reply was NOT a valid single JSON object matching the schema. Reply with ONLY raw JSON.";
                         emitStatus(true, "Invalid action format; retrying...");
                         Thread.sleep(450L);
                         continue;
                     }
 
-                    SafetyGuard.SafetyCheckResult check = SafetyGuard.evaluate(
-                            parsed.isSensitive,
-                            parsed.sensitiveReason,
-                            parsed.type,
-                            parsed.text,
-                            parsed.hudText,
-                            snap.uiTreeJson
-                    );
-                    if (check.requiresConfirmation && themePrefs.isConfirmSensitiveActions()) {
-                        overlayManager.showHudAndHighlight("Waiting for Safety Confirmation", parsed.highlightBounds);
-                        notifyState(true, "Waiting for confirmation: " + check.reason);
-                        boolean approved = awaitUserConfirmation(check.reason, parsed.type + " " + parsed.hudText);
-                        if (!approved || stopRequested.get()) {
-                            finalSummary = "Cancelled at safety confirmation: " + check.reason;
-                            stopImmediately();
+                    boolean finishedInBatch = false;
+                    for (ParsedAction parsed : batch) {
+                        if (stopRequested.get()) break;
+
+                        SafetyGuard.SafetyCheckResult check = SafetyGuard.evaluate(
+                                parsed.isSensitive || "dial_number".equalsIgnoreCase(parsed.type),
+                                parsed.sensitiveReason.isEmpty() && "dial_number".equalsIgnoreCase(parsed.type)
+                                        ? "Dialing phone number " + parsed.text
+                                        : parsed.sensitiveReason,
+                                parsed.type,
+                                parsed.text,
+                                parsed.hudText,
+                                snap.uiTreeJson
+                        );
+                        if (check.requiresConfirmation && themePrefs.isConfirmSensitiveActions()) {
+                            overlayManager.showHudAndHighlight("Waiting for Safety Confirmation", parsed.highlightBounds);
+                            notifyState(true, "Waiting for confirmation: " + check.reason);
+                            boolean approved = awaitUserConfirmation(check.reason, parsed.type + " " + parsed.hudText);
+                            if (!approved || stopRequested.get()) {
+                                finalSummary = "Cancelled at safety confirmation: " + check.reason;
+                                stopImmediately();
+                                finishedInBatch = true;
+                                break;
+                            }
+                        }
+
+                        String label = parsed.hudText.isEmpty() ? ("Step " + step + ": " + parsed.type) : parsed.hudText;
+                        overlayManager.showHudAndHighlight(label, parsed.highlightBounds);
+                        notifyState(true, label);
+
+                        ActionOutcome outcome = executeActionWithOutcome(parsed);
+                        lastActionResult = parsed.type + " -> " + (outcome.ok ? "OK" : "FAILED (" + outcome.detail + ")");
+                        settleMs = computeSettleDelayMs(parsed.type);
+
+                        String histEntry = "Step " + step + ": " + parsed.type +
+                                (parsed.packageName.isEmpty() ? "" : " pkg=" + parsed.packageName) +
+                                (parsed.text.isEmpty() ? "" : " text=\"" + parsed.text + "\"") +
+                                " [" + (outcome.ok ? "OK" : "FAIL") + "]";
+                        recentHistory.addLast(histEntry);
+                        while (recentHistory.size() > 8) recentHistory.removeFirst();
+
+                        if (outcome.done) {
+                            finalSummary = parsed.message.isEmpty() ? "Task completed." : parsed.message;
+                            succeeded = true;
+                            shouldReturnToIde = "inspect_screen".equalsIgnoreCase(parsed.type) || themePrefs.isAutoReturnToIde();
+                            emitStatus(true, finalSummary);
+                            Thread.sleep(750L);
+                            finishedInBatch = true;
                             break;
                         }
+                        if (batch.size() > 1) {
+                            Thread.sleep(Math.min(settleMs, 450L));
+                        }
                     }
-
-                    String label = parsed.hudText.isEmpty() ? ("Step " + step + ": " + parsed.type) : parsed.hudText;
-                    overlayManager.showHudAndHighlight(label, parsed.highlightBounds);
-                    notifyState(true, label);
-
-                    boolean done = executeAction(parsed);
-                    settleMs = computeSettleDelayMs(parsed.type);
-
-                    String histEntry = "Step " + step + ": " + parsed.type +
-                            (parsed.packageName.isEmpty() ? "" : " pkg=" + parsed.packageName) +
-                            (parsed.text.isEmpty() ? "" : " text=\"" + parsed.text + "\"") +
-                            (parsed.hudText.isEmpty() ? "" : " (" + parsed.hudText + ")");
-                    recentHistory.addLast(histEntry);
-                    while (recentHistory.size() > 6) recentHistory.removeFirst();
-
-                    if (done) {
-                        finalSummary = parsed.message.isEmpty() ? "Task completed." : parsed.message;
-                        succeeded = true;
-                        emitStatus(true, finalSummary);
-                        Thread.sleep(900L);
-                        break;
-                    }
+                    if (finishedInBatch) break;
                 } finally {
                     snap.clear();
                 }
@@ -360,6 +387,9 @@ public class PhoneControlAgentLoop {
             running.set(false);
             notifyState(false, "");
             notifyFinished(activeGoal, finalSummary, succeeded);
+            if (shouldReturnToIde && !stopRequested.get()) {
+                touchEngine.returnToDonzyxIdeSync();
+            }
         }
     }
 
@@ -384,62 +414,80 @@ public class PhoneControlAgentLoop {
         }
     }
 
-    private boolean executeAction(ParsedAction a) throws InterruptedException {
+    private static final class ActionOutcome {
+        final boolean done;
+        final boolean ok;
+        final String detail;
+
+        ActionOutcome(boolean done, boolean ok, String detail) {
+            this.done = done;
+            this.ok = ok;
+            this.detail = detail != null ? detail : "";
+        }
+    }
+
+    private ActionOutcome executeActionWithOutcome(ParsedAction a) throws InterruptedException {
         switch (a.type.toLowerCase(Locale.US)) {
             case "tap":
                 overlayManager.animateTap(a.x, a.y);
-                touchEngine.tapSync(a.x, a.y);
-                return false;
+                return new ActionOutcome(false, touchEngine.tapSync(a.x, a.y), "pixel tap");
+            case "tap_text":
+            case "tap_id": {
+                boolean hit = touchEngine.tapByTextOrIdSync(a.text);
+                if (!hit && a.x > 0 && a.y > 0) {
+                    overlayManager.animateTap(a.x, a.y);
+                    hit = touchEngine.tapSync(a.x, a.y);
+                }
+                return new ActionOutcome(false, hit, hit ? "semantic tap" : "element not found by text/id");
+            }
             case "long_press":
                 overlayManager.animateTap(a.x, a.y);
-                touchEngine.longPressSync(a.x, a.y, a.durationMs);
-                return false;
+                return new ActionOutcome(false, touchEngine.longPressSync(a.x, a.y, a.durationMs), "long_press");
             case "swipe":
                 overlayManager.animateTap(a.x, a.y);
-                touchEngine.swipeSync(a.x, a.y, a.x2, a.y2, a.durationMs);
-                return false;
+                return new ActionOutcome(false, touchEngine.swipeSync(a.x, a.y, a.x2, a.y2, a.durationMs), "swipe");
             case "scroll_down": {
                 int[] sz = touchEngine.getScreenSize();
                 int cx = sz[0] / 2;
-                touchEngine.swipeSync(cx, (int) (sz[1] * 0.74f), cx, (int) (sz[1] * 0.26f), 320);
-                return false;
+                return new ActionOutcome(false, touchEngine.swipeSync(cx, (int) (sz[1] * 0.74f), cx, (int) (sz[1] * 0.26f), 320), "scroll_down");
             }
             case "scroll_up": {
                 int[] sz = touchEngine.getScreenSize();
                 int cx = sz[0] / 2;
-                touchEngine.swipeSync(cx, (int) (sz[1] * 0.28f), cx, (int) (sz[1] * 0.76f), 320);
-                return false;
+                return new ActionOutcome(false, touchEngine.swipeSync(cx, (int) (sz[1] * 0.28f), cx, (int) (sz[1] * 0.76f), 320), "scroll_up");
             }
             case "play_media":
                 playMediaIntent(a.text);
-                return false;
+                return new ActionOutcome(false, true, "play_media");
             case "media_control":
                 executeMediaControl(a.text);
-                return false;
+                return new ActionOutcome(false, true, "media_control");
             case "inspect_screen":
-                return true;
-            case "type":
-                touchEngine.typeTextSync(a.text);
-                return false;
-            case "type_and_submit":
+                return new ActionOutcome(true, true, "inspect_screen");
+            case "type": {
+                boolean ok = touchEngine.typeTextSync(a.text);
+                return new ActionOutcome(false, ok, ok ? "typed" : "no focused editable field — tap input first or use copy_text");
+            }
+            case "type_and_submit": {
                 if (a.x > 0 && a.y > 0) {
                     overlayManager.animateTap(a.x, a.y);
                     touchEngine.tapSync(a.x, a.y);
                     Thread.sleep(280L);
                 }
-                touchEngine.typeTextSync(a.text);
+                boolean typed = touchEngine.typeTextSync(a.text);
                 Thread.sleep(200L);
-                touchEngine.pressKeySync(KeyEvent.KEYCODE_ENTER);
-                return false;
+                boolean submitted = touchEngine.pressKeySync(KeyEvent.KEYCODE_ENTER);
+                return new ActionOutcome(false, typed, typed ? (submitted ? "typed+submitted" : "typed (tap Search button if needed)") : "no editable field");
+            }
             case "search_web": {
                 String q = Uri.encode(a.text != null ? a.text.trim() : "");
                 openExternalUrl("https://www.google.com/search?q=" + q);
-                return false;
+                return new ActionOutcome(false, true, "search_web");
             }
             case "search_youtube": {
                 String q = Uri.encode(a.text != null ? a.text.trim() : "");
                 openExternalUrl("https://www.youtube.com/results?search_query=" + q);
-                return false;
+                return new ActionOutcome(false, true, "search_youtube");
             }
             case "open_url": {
                 String u = a.text != null ? a.text.trim() : "";
@@ -449,37 +497,69 @@ public class PhoneControlAgentLoop {
                     }
                     openExternalUrl(u);
                 }
-                return false;
+                return new ActionOutcome(false, !u.isEmpty(), "open_url");
             }
             case "open_settings":
                 openSettingsIntent(a.text);
-                return false;
+                return new ActionOutcome(false, true, "open_settings");
+            case "open_notifications":
+                return new ActionOutcome(false, touchEngine.openNotificationsSync(), "open_notifications");
+            case "open_quick_settings":
+                return new ActionOutcome(false, touchEngine.openQuickSettingsSync(), "open_quick_settings");
             case "set_alarm":
                 setAlarmIntent(a.text);
-                return false;
+                return new ActionOutcome(false, true, "set_alarm");
             case "set_timer":
                 setTimerIntent(a.durationMs, a.text);
-                return false;
+                return new ActionOutcome(false, true, "set_timer");
             case "copy_text":
-                touchEngine.copyToClipboardSync(a.text);
-                return false;
+                return new ActionOutcome(false, touchEngine.copyToClipboardSync(a.text), "copy_text");
+            case "share_text":
+                shareTextIntent(a.text);
+                return new ActionOutcome(false, true, "share_text");
+            case "dial_number":
+                dialNumberIntent(a.text);
+                return new ActionOutcome(false, true, "dial_number");
+            case "return_to_ide":
+                return new ActionOutcome(false, touchEngine.returnToDonzyxIdeSync(), "return_to_ide");
             case "key":
-                touchEngine.pressKeySync(resolveKeyCode(a.keyCode, a.text));
-                return false;
+                return new ActionOutcome(false, touchEngine.pressKeySync(resolveKeyCode(a.keyCode, a.text)), "key");
             case "launch_app":
-                touchEngine.launchAppSync(a.packageName);
-                return false;
+                return new ActionOutcome(false, touchEngine.launchAppSync(a.packageName), "launch_app");
             case "annotate":
                 overlayManager.showHudAndHighlight(a.message.isEmpty() ? a.hudText : a.message, a.highlightBounds);
-                Thread.sleep(1000L);
-                return false;
+                Thread.sleep(900L);
+                return new ActionOutcome(false, true, "annotate");
             case "wait":
                 Thread.sleep(Math.max(300, Math.min(3000, a.durationMs)));
-                return false;
+                return new ActionOutcome(false, true, "wait");
             case "done":
-                return true;
+                return new ActionOutcome(true, true, "done");
             default:
-                return false;
+                return new ActionOutcome(false, false, "unknown action type");
+        }
+    }
+
+    private void shareTextIntent(String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, text.trim());
+            Intent chooser = Intent.createChooser(send, "Share via");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(chooser);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void dialNumberIntent(String number) {
+        if (number == null || number.trim().isEmpty()) return;
+        try {
+            Intent dial = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number.trim())));
+            dial.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(dial);
+        } catch (Exception ignored) {
         }
     }
 
@@ -544,13 +624,15 @@ public class PhoneControlAgentLoop {
         }
 
         String[] prefixes = {
-                "open ", "buksan ", "launch ", "play ", "i-play ", "patugtugin ",
-                "search ", "hanapin ", "google ", "youtube ", "inspect ", "i-inspect ",
-                "check screen", "tap ", "click ", "pindutin ", "scroll ", "swipe ",
-                "set alarm", "set timer", "go to settings", "open settings",
+                "open ", "buksan ", "i-open ", "launch ", "play ", "i-play ", "mag-play ", "patugtugin ",
+                "search ", "mag-search ", "hanapin ", "google ", "youtube ", "inspect ", "i-inspect ",
+                "tingnan mo", "tignan mo", "i-check mo", "check screen", "check my ",
+                "tap ", "click ", "pindutin ", "i-click ", "scroll ", "i-scroll ", "swipe ",
+                "pumunta sa ", "go to ", "set alarm", "set timer", "mag-set ng alarm", "mag-set ng timer",
+                "open settings", "open notifications", "quick settings", "dial ", "tawagan ",
                 "turn on wifi", "turn off wifi", "turn on bluetooth", "turn off bluetooth",
                 "pause music", "resume music", "next song", "volume up", "volume down",
-                "control phone", "on my phone"
+                "ibaba ang volume", "itaas ang volume", "control phone", "on my phone", "sa phone"
         };
         for (String pref : prefixes) {
             if (p.startsWith(pref) || p.contains(" " + pref)) {
@@ -695,6 +777,7 @@ public class PhoneControlAgentLoop {
             String activePackage,
             String installedApps,
             Deque<String> recentHistory,
+            String lastActionResult,
             String stuckWarning,
             String parseError
     ) throws Exception {
@@ -727,6 +810,7 @@ public class PhoneControlAgentLoop {
             meta.append("\nINSTALLED_APPS: ").append(installedApps);
         }
         meta.append("\nRECENT_HISTORY:\n").append(histSb);
+        meta.append("LAST_ACTION_RESULT: ").append(lastActionResult != null ? lastActionResult : "None");
         if (stuckWarning != null && !stuckWarning.isEmpty()) {
             meta.append("\nSTUCK_WARNING: ").append(stuckWarning);
         }
@@ -734,13 +818,81 @@ public class PhoneControlAgentLoop {
             meta.append("\nPARSE_ERROR: ").append(parseError);
         }
         meta.append("\nSCREEN: ").append(snap.screenWidth).append('x').append(snap.screenHeight);
+        if (snap.imageWidth > 0 && snap.imageHeight > 0) {
+            meta.append(" | IMAGE: ").append(snap.imageWidth).append('x').append(snap.imageHeight);
+        }
         meta.append("\nUI_TREE_JSON: ").append(snap.uiTreeJson);
 
         return MultiProtocolAiClient.call(
                 client, cfg.protocol, cfg.baseUrl, cfg.modelId, cfg.apiKey,
                 systemPrompt, meta.toString(),
                 snap.base64Jpeg.isEmpty() ? null : snap.base64Jpeg,
-                0.2, 1024
+                0.2, 1280
+        );
+    }
+
+    public static List<ParsedAction> parseActionBatch(String raw) {
+        List<ParsedAction> out = new ArrayList<>();
+        if (raw == null) return out;
+        int start = raw.indexOf('{');
+        int end = raw.lastIndexOf('}');
+        if (start < 0 || end <= start) return out;
+        try {
+            JSONObject root = new JSONObject(raw.substring(start, end + 1));
+            String thought = root.optString("thought", "");
+            String hud = root.optString("hud_text", "");
+            int[] bounds = null;
+            JSONArray bArr = root.optJSONArray("highlight_bounds");
+            if (bArr != null && bArr.length() == 4) {
+                bounds = new int[]{bArr.optInt(0), bArr.optInt(1), bArr.optInt(2), bArr.optInt(3)};
+            }
+            boolean sens = root.optBoolean("is_sensitive", false);
+            String sensReason = root.optString("sensitive_reason", "");
+
+            JSONArray arr = root.optJSONArray("actions");
+            if (arr != null && arr.length() > 0) {
+                int cap = Math.min(arr.length(), 4);
+                for (int i = 0; i < cap; i++) {
+                    JSONObject act = arr.optJSONObject(i);
+                    if (act == null) continue;
+                    out.add(buildParsedAction(thought, act.optString("hud_text", hud), bounds,
+                            act.optBoolean("is_sensitive", sens), act.optString("sensitive_reason", sensReason), act));
+                }
+                return out;
+            }
+            JSONObject single = root.optJSONObject("action");
+            if (single != null) {
+                out.add(buildParsedAction(thought, hud, bounds, sens, sensReason, single));
+            }
+        } catch (JSONException ignored) {
+        }
+        return out;
+    }
+
+    private static ParsedAction buildParsedAction(
+            String thought,
+            String hud,
+            int[] bounds,
+            boolean isSensitive,
+            String sensitiveReason,
+            JSONObject act
+    ) {
+        return new ParsedAction(
+                thought,
+                hud,
+                bounds,
+                isSensitive,
+                sensitiveReason,
+                act.optString("type", "wait"),
+                act.optInt("x", 0),
+                act.optInt("y", 0),
+                act.optInt("x2", 0),
+                act.optInt("y2", 0),
+                act.optInt("duration_ms", 300),
+                act.optString("text", ""),
+                act.optInt("key_code", 0),
+                act.optString("package", ""),
+                act.optString("message", "")
         );
     }
 

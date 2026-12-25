@@ -40,17 +40,47 @@ public class ScreenVisionCaptureManager {
     private static final Pattern ATTR_PATTERN = Pattern.compile("(\\w[\\w-]*)=\"([^\"]*)\"");
     private static final Pattern BOUNDS_PATTERN = Pattern.compile("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]");
 
+    public static class EncodedFrame {
+        public final String base64Jpeg;
+        public final int width;
+        public final int height;
+
+        public EncodedFrame(String base64Jpeg, int width, int height) {
+            this.base64Jpeg = base64Jpeg != null ? base64Jpeg : "";
+            this.width = width;
+            this.height = height;
+        }
+    }
+
     public static class ScreenSnapshot {
         public String base64Jpeg;
         public String uiTreeJson;
         public int screenWidth;
         public int screenHeight;
+        public int imageWidth;
+        public int imageHeight;
+        public boolean blockedByPrivacy;
 
         public ScreenSnapshot(String base64Jpeg, String uiTreeJson, int screenWidth, int screenHeight) {
+            this(base64Jpeg, uiTreeJson, screenWidth, screenHeight, screenWidth, screenHeight, false);
+        }
+
+        public ScreenSnapshot(
+                String base64Jpeg,
+                String uiTreeJson,
+                int screenWidth,
+                int screenHeight,
+                int imageWidth,
+                int imageHeight,
+                boolean blockedByPrivacy
+        ) {
             this.base64Jpeg = base64Jpeg != null ? base64Jpeg : "";
             this.uiTreeJson = uiTreeJson != null ? uiTreeJson : "[]";
             this.screenWidth = screenWidth;
             this.screenHeight = screenHeight;
+            this.imageWidth = imageWidth;
+            this.imageHeight = imageHeight;
+            this.blockedByPrivacy = blockedByPrivacy;
         }
 
         public void clear() {
@@ -123,9 +153,20 @@ public class ScreenVisionCaptureManager {
     }
 
     public ScreenSnapshot captureEphemeral() {
+        return captureEphemeral(null);
+    }
+
+    public ScreenSnapshot captureEphemeral(OverlayThemePrefs privacyPrefs) {
         int[] sz = touchEngine.getScreenSize();
         String base64 = "";
+        int imgW = sz[0];
+        int imgH = sz[1];
         String uiTree = "[]";
+
+        PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+        if (privacyPrefs != null && acc != null && privacyPrefs.isPackageBlocked(acc.getActivePackageName())) {
+            return new ScreenSnapshot("", "[]", sz[0], sz[1], 0, 0, true);
+        }
 
         IPhoneControlService svc = shizuku.getUserService();
         if (svc != null) {
@@ -151,19 +192,26 @@ public class ScreenVisionCaptureManager {
             }
         }
 
-        // Ephemeral MediaProjection ImageReader fallback when Shizuku is offline
+        // Priority 2 (Android 11+): Zero-popup AccessibilityService.takeScreenshot() — no Shizuku or MediaProjection prompt needed!
+        if (base64.isEmpty() && acc != null) {
+            EncodedFrame accFrame = acc.takeScreenshotSync(MAX_HEIGHT_PX, JPEG_QUALITY);
+            if (accFrame != null && !accFrame.base64Jpeg.isEmpty()) {
+                base64 = accFrame.base64Jpeg;
+                imgW = accFrame.width;
+                imgH = accFrame.height;
+            }
+        }
+
+        // Priority 3 (Android 8–10 fallback): Ephemeral MediaProjection ImageReader
         if (base64.isEmpty() && hasMediaProjectionConsent()) {
             base64 = captureViaMediaProjection(sz[0], sz[1]);
         }
 
-        if ("[]".equals(uiTree)) {
-            PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
-            if (acc != null) {
-                uiTree = acc.dumpUiTreeJson();
-            }
+        if ("[]".equals(uiTree) && acc != null) {
+            uiTree = acc.dumpUiTreeJson();
         }
 
-        return new ScreenSnapshot(base64, uiTree, sz[0], sz[1]);
+        return new ScreenSnapshot(base64, uiTree, sz[0], sz[1], imgW, imgH, false);
     }
 
     private String captureViaMediaProjection(int width, int height) {

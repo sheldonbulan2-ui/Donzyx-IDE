@@ -20,6 +20,12 @@ public class OverlayThemePrefs {
     private static final String KEY_GLOW_INTENSITY = "overlay_glow_intensity";
     private static final String KEY_POINTER_ENABLED = "overlay_pointer_enabled";
     private static final String KEY_CONFIRM_SENSITIVE = "confirm_sensitive_actions";
+    private static final String KEY_AUTO_RETURN_IDE = "auto_return_to_ide";
+    private static final String KEY_BLOCK_PROTECTED_APPS = "block_protected_apps";
+    private static final String KEY_BLOCKED_PACKAGES = "blocked_app_packages";
+
+    public static final String DEFAULT_BLOCKED_PACKAGES =
+            "com.globe.gcash.android,com.paymaya,com.bdo.retail,ph.com.bdo.digital,com.bpi.ng.mobilebanking,com.unionbankph.online,com.x8bit.bitwarden,com.onepassword.android,com.kunzisoft.keepass.free";
 
     private final SharedPreferences prefs;
 
@@ -114,5 +120,43 @@ public class OverlayThemePrefs {
 
     public void setConfirmSensitiveActions(boolean confirm) {
         prefs.edit().putBoolean(KEY_CONFIRM_SENSITIVE, confirm).apply();
+    }
+
+    public boolean isAutoReturnToIde() {
+        return prefs.getBoolean(KEY_AUTO_RETURN_IDE, true);
+    }
+
+    public void setAutoReturnToIde(boolean enabled) {
+        prefs.edit().putBoolean(KEY_AUTO_RETURN_IDE, enabled).apply();
+    }
+
+    public boolean isBlockProtectedApps() {
+        return prefs.getBoolean(KEY_BLOCK_PROTECTED_APPS, true);
+    }
+
+    public void setBlockProtectedApps(boolean enabled) {
+        prefs.edit().putBoolean(KEY_BLOCK_PROTECTED_APPS, enabled).apply();
+    }
+
+    public String getBlockedPackagesCsv() {
+        return prefs.getString(KEY_BLOCKED_PACKAGES, DEFAULT_BLOCKED_PACKAGES);
+    }
+
+    public void setBlockedPackagesCsv(String csv) {
+        prefs.edit().putString(KEY_BLOCKED_PACKAGES, csv != null ? csv.trim() : "").apply();
+    }
+
+    public boolean isPackageBlocked(String packageName) {
+        if (!isBlockProtectedApps() || packageName == null || packageName.trim().isEmpty()) return false;
+        String target = packageName.trim().toLowerCase(java.util.Locale.US);
+        String csv = getBlockedPackagesCsv();
+        if (csv == null || csv.trim().isEmpty()) return false;
+        for (String item : csv.split(",")) {
+            String clean = item.trim().toLowerCase(java.util.Locale.US);
+            if (!clean.isEmpty() && target.equals(clean)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

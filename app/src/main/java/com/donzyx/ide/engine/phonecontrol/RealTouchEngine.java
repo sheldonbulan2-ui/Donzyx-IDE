@@ -180,6 +180,25 @@ public class RealTouchEngine {
         return true;
     }
 
+    public boolean tapByTextOrIdSync(String query) {
+        PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+        return acc != null && acc.tapByTextOrId(query);
+    }
+
+    public boolean openNotificationsSync() {
+        PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+        return acc != null && acc.openNotifications();
+    }
+
+    public boolean openQuickSettingsSync() {
+        PhoneControlAccessibilityService acc = PhoneControlAccessibilityService.getInstance();
+        return acc != null && acc.openQuickSettings();
+    }
+
+    public boolean returnToDonzyxIdeSync() {
+        return launchAppSync(context.getPackageName());
+    }
+
     public boolean launchAppSync(String packageName) {
         if (packageName == null || packageName.trim().isEmpty()) return false;
         String pkg = packageName.trim();

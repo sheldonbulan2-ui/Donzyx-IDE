@@ -111,6 +111,8 @@ fun PhoneControlScreen(
     var glowEnabled by remember { mutableStateOf(prefs.isGlowEnabled) }
     var pointerEnabled by remember { mutableStateOf(prefs.isPointerEnabled) }
     var confirmSensitive by remember { mutableStateOf(prefs.isConfirmSensitiveActions) }
+    var autoReturnIde by remember { mutableStateOf(prefs.isAutoReturnToIde) }
+    var blockProtected by remember { mutableStateOf(prefs.isBlockProtectedApps) }
     var accentHex by remember { mutableIntStateOf(prefs.accentColor) }
 
     val overlayOk = remember(pcEnabled, shizukuSnap, resumeTick) {
@@ -438,11 +440,29 @@ fun PhoneControlScreen(
                             HorizontalDivider(color = c.borderSubtle)
                             CleanToggleRow(
                                 title = "Confirm sensitive actions",
-                                subtitle = "Pause before payments, deletions, messages, or passwords",
+                                subtitle = "Pause before payments, deletions, messages, calls, or passwords",
                                 checked = confirmSensitive,
                                 onCheckedChange = {
                                     confirmSensitive = it
                                     prefs.isConfirmSensitiveActions = it
+                                }
+                            )
+                            CleanToggleRow(
+                                title = "Auto-return to Donzyx IDE",
+                                subtitle = "Bring AI Chat back to foreground after inspect or completion",
+                                checked = autoReturnIde,
+                                onCheckedChange = {
+                                    autoReturnIde = it
+                                    prefs.isAutoReturnToIde = it
+                                }
+                            )
+                            CleanToggleRow(
+                                title = "Privacy blocklist (Banking & Passwords)",
+                                subtitle = "Automatically pause if GCash, Maya, BDO, BPI, or password managers open",
+                                checked = blockProtected,
+                                onCheckedChange = {
+                                    blockProtected = it
+                                    prefs.isBlockProtectedApps = it
                                 }
                             )
                             CleanToggleRow(
