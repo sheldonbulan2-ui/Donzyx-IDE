@@ -39,13 +39,27 @@ class V3OverhaulUnitTest {
             "https://api.anthropic.com/v1/messages",
             AiRouter.normalizeAnthropicUrl("https://api.anthropic.com")
         )
-        // Fictional legacy default model ID is transparently healed to real gemini-2.5-flash
+        // Deprecated legacy Gemini IDs automatically upgrade to gemini-3.5-flash-lite, while modern IDs stay intact
         assertEquals(
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
+            AiRouter.normalizeModelId(
+                "gemini-2.5-flash",
+                "GEMINI_REST",
+                "https://generativelanguage.googleapis.com"
+            )
+        )
+        assertEquals(
+            "gemini-3.5-flash-lite",
             AiRouter.normalizeModelId(
                 "gemini-3.5-flash-lite",
                 "GEMINI_REST",
                 "https://generativelanguage.googleapis.com"
+            )
+        )
+        assertEquals(
+            "gemini-3.5-flash-lite",
+            AiRouter.extractSuggestedGeminiModel(
+                "This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features."
             )
         )
     }

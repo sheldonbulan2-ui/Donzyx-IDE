@@ -175,24 +175,44 @@ fun AiChatScreen(
         else container.database.chatDao().observeActiveThreads()
     }.collectAsState(initial = emptyList())
 
-    // Automatically bind / open the connected project's latest active chat thread (separate per project)
-    LaunchedEffect(activeProject?.id, activeThreads.size) {
+    // Strict per-project AI chat binding: each project keeps its own isolated conversations.
+    LaunchedEffect(activeProject?.id) {
         val pid = activeProject?.id ?: return@LaunchedEffect
         val curThreadId = turnState.activeThreadId
         if (curThreadId != null) {
             val thread = container.database.chatDao().getThreadById(curThreadId)
-            if (thread != null && thread.projectId != pid) {
-                val latestForProj = activeThreads.firstOrNull()
-                if (latestForProj != null) container.chatTurnController.openThread(latestForProj.id)
-                else container.chatTurnController.startFreshChat()
+            if (thread == null || thread.projectId != pid) {
+                container.chatTurnController.startFreshChat()
             }
-        } else if (turnState.isDraft && !turnState.sending && activeThreads.isNotEmpty()) {
-            container.chatTurnController.openThread(activeThreads.first().id)
+        } else if (turnState.isDraft && !turnState.sending) {
+            // Keep clean draft if already fresh
         }
     }
 
-    val messages by remember(threadId) {
-        if (threadId != null) container.database.chatDao().observeMessages(threadId) else flowOf(emptyList())
+    LaunchedEffect(activeProject?.id, activeThreads) {
+        val pid = activeProject?.id ?: return@LaunchedEffect
+        if (turnState.activeThreadId == null && turnState.isDraft && !turnState.sending && turnState.optimisticMessages.isEmpty()) {
+            val matching = activeThreads.firstOrNull { it.projectId == pid }
+            if (matching != null) {
+                container.chatTurnController.openThread(matching.id)
+            }
+        }
+    }
+
+    val threadMatchesProject = remember(threadId, activeThreads, activeProject?.id, turnState.isDraft) {
+        val pid = activeProject?.id
+        when {
+            pid == null -> true
+            threadId == null -> true
+            turnState.isDraft -> true
+            activeThreads.any { it.id == threadId && it.projectId == pid } -> true
+            else -> false
+        }
+    }
+
+    val messages by remember(threadId, threadMatchesProject) {
+        if (threadId != null && threadMatchesProject) container.database.chatDao().observeMessages(threadId)
+        else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
     val displayMessages = remember(messages, turnState.optimisticMessages, turnState.activeThreadId, turnState.draftTurnId) {
@@ -217,6 +237,7 @@ fun AiChatScreen(
 
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showFolderChooser by remember { mutableStateOf(false) }
+    var showFolderTree by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -752,48 +773,84 @@ fun AiChatScreen(
             }
         )
 
-        // Clean Connected Folder Strip
+        // Clean Connected Folder Strip + Toggleable Live Folder Structure Tree
         Surface(
             color = c.surface,
             border = BorderStroke(1.dp, c.borderSubtle),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showFolderChooser = true }
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (activeProject != null) c.success else c.warning)
-                )
-                Icon(
-                    Icons.Rounded.Folder,
-                    contentDescription = null,
-                    tint = c.textSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = if (activeProject != null) {
-                        "${activeProject.name}  •  ${activeProject.fileCount} file${if (activeProject.fileCount == 1) "" else "s"}"
-                    } else {
-                        "No folder connected — tap to choose or create a folder"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.textPrimary,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1
-                )
+                        .weight(1f)
+                        .clickable {
+                            if (activeProject != null) showFolderTree = !showFolderTree
+                            else showFolderChooser = true
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (activeProject != null) c.success else c.warning)
+                    )
+                    Icon(
+                        Icons.Rounded.Folder,
+                        contentDescription = "Toggle folder tree",
+                        tint = if (showFolderTree) c.accent else c.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (activeProject != null) {
+                            "${activeProject.name}  •  ${projectFiles.size} file${if (projectFiles.size == 1) "" else "s"}"
+                        } else {
+                            "No folder connected — tap to choose"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
+                    )
+                    if (activeProject != null) {
+                        Text(
+                            text = if (showFolderTree) "Hide Tree ▴" else "Tree ▾",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.info
+                        )
+                    }
+                }
                 Text(
                     text = "Choose Folder",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.accent
+                    color = c.accent,
+                    modifier = Modifier
+                        .clickable { showFolderChooser = true }
+                        .padding(start = 6.dp)
                 )
             }
+        }
+
+        if (showFolderTree && activeProject != null) {
+            WorkspaceFolderTreePanel(
+                projectName = activeProject.name,
+                filePaths = projectFiles,
+                onInsertMention = { rel ->
+                    prompt = if (prompt.isBlank() || prompt.endsWith(" ")) "$prompt@$rel " else "$prompt @$rel "
+                    showFolderTree = false
+                    onToast("Referenced @$rel", false)
+                },
+                onOpenFile = { rel ->
+                    showFolderTree = false
+                    onNavigate(Routes.editor(activeProject.id, rel))
+                },
+                modifier = Modifier.padding(horizontal = DonzyxSpacing.md, vertical = 6.dp)
+            )
         }
 
         // Pending Diff Approvals (when permission mode is Default or Request Review)
@@ -1025,6 +1082,15 @@ fun AiChatScreen(
                                 externalThinking = msg.thinking,
                                 onToast = onToast
                             )
+                            val savedFiles = remember(msg.generatedFilesCsv) {
+                                msg.generatedFilesCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                            }
+                            if (savedFiles.isNotEmpty() && activeProject != null) {
+                                AntigravityFileChangesCard(
+                                    filePaths = savedFiles,
+                                    onOpenFile = { rel -> onNavigate(Routes.editor(activeProject.id, rel)) }
+                                )
+                            }
                         }
                     }
                 }
@@ -1043,11 +1109,11 @@ fun AiChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TaskChecklistCard(
-                            title = "Donzyx AI • Deep Thinking",
+                            title = if (activeProject != null) "Donzyx AI • ${activeProject.name}" else "Donzyx AI • Working",
                             steps = listOf(
-                                "Inspect connected folder & referenced files",
+                                if (activeProject != null) "Analyzed ${activeProject.name} (${projectFiles.size} files)" else "Prepared prompt context",
                                 "Deep reasoning & architecture planning",
-                                "Generate complete code & explanations"
+                                "Streaming response & workspace file edits"
                             ),
                             activeStepIndex = activeStep,
                             statusDetail = turnState.phaseLabel.ifBlank { "Thinking..." }
@@ -1467,9 +1533,11 @@ fun AiChatScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
+                                        container.chatTurnController.startFreshChat()
+                                        showFolderTree = false
                                         scope.launch { container.settingsStore.setActiveProject(p.id) }
                                         showFolderChooser = false
-                                        onToast("Switched to ${p.name}", false)
+                                        onToast("Switched to ${p.name} (separate chat)", false)
                                     }
                                     .padding(vertical = 8.dp, horizontal = 4.dp)
                             ) {
@@ -1902,7 +1970,7 @@ fun ApiKeysScreen(
     var editingId by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("Google Gemini") }
     var baseUrl by remember { mutableStateOf("https://generativelanguage.googleapis.com") }
-    var modelId by remember { mutableStateOf("gemini-2.5-flash") }
+    var modelId by remember { mutableStateOf("gemini-3.5-flash-lite") }
     var protocol by remember { mutableStateOf("GEMINI_REST") }
     var apiKeyInput by remember { mutableStateOf("") }
 
@@ -1937,7 +2005,7 @@ fun ApiKeysScreen(
             Text("Quick Add Provider Presets", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.textPrimary)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    listOf("Google Gemini", "https://generativelanguage.googleapis.com", "gemini-2.5-flash", "GEMINI_REST"),
+                    listOf("Google Gemini", "https://generativelanguage.googleapis.com", "gemini-3.5-flash-lite", "GEMINI_REST"),
                     listOf("DeepSeek R1 (OpenRouter)", "https://openrouter.ai/api/v1", "deepseek/deepseek-r1", "OPENAI_COMPAT"),
                     listOf("DeepSeek V3 (OpenRouter)", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat", "OPENAI_COMPAT"),
                     listOf("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_COMPAT"),

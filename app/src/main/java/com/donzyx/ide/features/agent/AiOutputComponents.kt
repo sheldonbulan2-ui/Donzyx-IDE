@@ -471,3 +471,217 @@ private fun renderInlineBold(text: String, baseColor: Color) = buildAnnotatedStr
         }
     }
 }
+
+/**
+ * Interactive collapsible workspace folder tree rendered inside AI Chat so users can inspect
+ * the exact project structure, tap a file to insert @path, or open it directly in the editor.
+ */
+@Composable
+fun WorkspaceFolderTreePanel(
+    projectName: String,
+    filePaths: List<String>,
+    onInsertMention: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = DonzyxThemeTokens.colors
+    val sorted = remember(filePaths) {
+        filePaths.map { it.replace('\\', '/').trimStart('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sortedWith(compareBy<String> { it.count { ch -> ch == '/' } }.thenBy { it.lowercase() })
+    }
+    val expandedDirs = remember(projectName) { mutableStateOf(setOf("")) }
+
+    val folders = remember(sorted) {
+        val set = LinkedHashSet<String>()
+        sorted.forEach { path ->
+            val segs = path.split('/')
+            for (i in 1 until segs.size) {
+                set.add(segs.take(i).joinToString("/"))
+            }
+        }
+        set.toList().sorted()
+    }
+
+    val visibleRows = remember(sorted, folders, expandedDirs.value) {
+        val out = mutableListOf<Triple<String, String, Boolean>>() // (fullPath, displayName, isDir)
+        val seen = HashSet<String>()
+        val items = mutableListOf<Pair<String, Boolean>>()
+        folders.forEach { items.add(it to true) }
+        sorted.forEach { items.add(it to false) }
+        items.sortWith(compareBy<Pair<String, Boolean>> { it.first.lowercase() })
+
+        for ((path, isDir) in items) {
+            if (!seen.add(path)) continue
+            val parent = if (path.contains('/')) path.substringBeforeLast('/') else ""
+            if (parent.isNotEmpty() && parent !in expandedDirs.value) continue
+            val name = path.substringAfterLast('/')
+            out.add(Triple(path, name, isDir))
+        }
+        out
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = c.surface,
+        border = BorderStroke(1.dp, c.borderSubtle),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 6.dp)
+            ) {
+                Text(
+                    text = "$projectName/  (${sorted.size} files)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    fontFamily = FontFamily.Monospace,
+                    color = c.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (folders.isNotEmpty()) {
+                    Text(
+                        text = if (expandedDirs.value.size > 1) "Collapse" else "Expand All",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.accent,
+                        modifier = Modifier.clickable {
+                            expandedDirs.value = if (expandedDirs.value.size > 1) setOf("")
+                            else (folders + "").toSet()
+                        }
+                    )
+                }
+            }
+            if (sorted.isEmpty()) {
+                Text(
+                    text = "Folder is empty — ask Donzyx AI to generate starter files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textMuted,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    visibleRows.take(60).forEach { (fullPath, label, isDir) ->
+                        val depth = fullPath.count { it == '/' }
+                        val isOpen = fullPath in expandedDirs.value
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (isDir) {
+                                        expandedDirs.value = if (isOpen) expandedDirs.value - fullPath
+                                        else expandedDirs.value + fullPath
+                                    } else {
+                                        onInsertMention(fullPath)
+                                    }
+                                }
+                                .padding(start = (depth * 14 + 4).dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+                        ) {
+                            Text(
+                                text = if (isDir) { if (isOpen) "▾" else "▸" } else "·",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isDir) c.accent else c.textMuted
+                            )
+                            Text(
+                                text = if (isDir) "$label/" else label,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (isDir) c.textPrimary else c.textSecondary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1
+                            )
+                            if (!isDir) {
+                                Text(
+                                    text = "Open",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.info,
+                                    modifier = Modifier
+                                        .clickable { onOpenFile(fullPath) }
+                                        .padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (visibleRows.size > 60) {
+                        Text(
+                            text = "...and ${visibleRows.size - 60} more entries",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textMuted,
+                            modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Antigravity-style compact summary card listing files created or modified by an assistant turn.
+ */
+@Composable
+fun AntigravityFileChangesCard(
+    filePaths: List<String>,
+    onOpenFile: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = DonzyxThemeTokens.colors
+    if (filePaths.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = c.surface,
+        border = BorderStroke(1.dp, c.success.copy(alpha = 0.4f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(15.dp))
+                Text(
+                    text = "Updated ${filePaths.size} file${if (filePaths.size == 1) "" else "s"} in workspace",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.textPrimary
+                )
+            }
+            filePaths.forEach { rel ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surfaceElevated.copy(alpha = 0.7f))
+                        .clickable { onOpenFile(rel) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, tint = c.info, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = rel,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.accent
+                    )
+                }
+            }
+        }
+    }
+}

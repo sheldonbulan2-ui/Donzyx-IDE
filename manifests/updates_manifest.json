@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.0.0-stable",
-  "latestVersionCode": 1130,
+  "latestVersion": "3.0.1-stable",
+  "latestVersionCode": 1131,
   "openCodeVersion": "2.1.4",
   "releasedAt": "2026-12-25",
-  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.0.0-release.apk",
+  "downloadUrl": "https://donzyx-ide-panel.vercel.app/releases/Donzyx-IDE-v3.0.1-release.apk",
   "changelog": [
-    "Clean Architecture Overhaul: completely removed Pro Mode, Autonomous Agent, and Checkpoint/Rollback bloat; redesigned standalone Phone Control with zero AI slop, automatic Shizuku binder connection, Wireless Debugging shortcut, and Android 14/15 reusable MediaProjection",
-    "Fixed BYOK AI Chat routing & Deep Thinking: auto-heals endpoint URLs and legacy model IDs, enforces structured <thinking>...</thinking> reasoning before answers (temperature 0.45, 8192 max tokens), auto-creates multiple files via <file_edit>, adds + -> Choose Folder, and streams live inline voice dictation while speaking",
-    "Multi-File Tabbed Code Editor (preserves unsaved buffers across tabs + quick-open file picker + Save All) and Per-Project Separate Terminal (isolated scrollback, processes, history, and working directory per project)",
-    "Upgraded 2-Tab SQLite Studio (2D data grid, schema inspector, BLOB-safe queries, CSV export) + Full Git Source Control (Clone, Branch, Remote, Stage/Diff, Commit, PAT Pull/Push), 6-Digit Email OTP on Change Password, and fixed On-Device APK Builder + FileProvider APK Installer"
+    "Fixed Gemini HTTP 404 for new AI Studio keys: upgraded default & legacy gemini-2.5-flash routing to gemini-3.5-flash-lite and added automatic 404 model fallback using Google's recommended replacement model",
+    "Added interactive collapsible Folder Structure Tree directly inside the AI Chat workspace (expand/collapse folders, tap file to insert @mention, tap Open to jump straight into Code Editor)",
+    "Strict per-project separate AI chat isolation: switching projects clears/switches the active thread immediately and prevents conversation leakage across folders",
+    "Upgraded Antigravity-style AI response flow: live phase checklist tied to the active workspace, collapsible Deep Thinking card, and clickable File Changes summary card with 1-tap Open"
   ]
 }

@@ -224,7 +224,19 @@ class AiRouter(private val client: OkHttpClient) {
         started: Long,
         onStreamToken: ((String) -> Unit)?
     ): AiReply {
-        val model = normalizeModelId(config.modelId, "GEMINI_REST", config.endpoint)
+        val initialModel = normalizeModelId(config.modelId, "GEMINI_REST", config.endpoint)
+        return executeGeminiRestCall(config, initialModel, history, images, started, onStreamToken, allowFallback = true)
+    }
+
+    private fun executeGeminiRestCall(
+        config: AiRequestConfig,
+        model: String,
+        history: List<Pair<String, String>>,
+        images: List<ImageAttachment>,
+        started: Long,
+        onStreamToken: ((String) -> Unit)?,
+        allowFallback: Boolean
+    ): AiReply {
         val action = if (onStreamToken != null) "streamGenerateContent?alt=sse&key=${config.apiKey.orEmpty()}"
         else "generateContent?key=${config.apiKey.orEmpty()}"
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:$action"
@@ -266,8 +278,18 @@ class AiRouter(private val client: OkHttpClient) {
         client.newCall(req).execute().use { response ->
             val rawBody = response.body ?: error("Empty Gemini response (HTTP ${response.code})")
             if (!response.isSuccessful) {
-                val errText = rawBody.string().take(500)
-                error("Gemini HTTP ${response.code}: ${extractReadableApiError(errText)}")
+                val errText = rawBody.string().take(600)
+                val readable = extractReadableApiError(errText)
+                // Auto-heal HTTP 404 model deprecations using Google's recommended replacement model
+                if (response.code == 404 && allowFallback) {
+                    val suggested = extractSuggestedGeminiModel(readable)
+                        ?: if (model != DEFAULT_GEMINI_MODEL) DEFAULT_GEMINI_MODEL else null
+                    if (suggested != null && suggested != model) {
+                        DonzyxLogger.warn("AI", "Gemini model $model returned 404 — retrying automatically with $suggested")
+                        return executeGeminiRestCall(config, suggested, history, images, started, onStreamToken, allowFallback = false)
+                    }
+                }
+                error("Gemini HTTP ${response.code}: $readable")
             }
             if (onStreamToken != null) {
                 val full = StringBuilder()
@@ -402,7 +424,13 @@ class AiRouter(private val client: OkHttpClient) {
         }
 
     companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
         private val thinkingTagRegex = Regex("""<(?:thinking|think)>([\s\S]*?)</(?:thinking|think)>""", RegexOption.IGNORE_CASE)
+        private val suggestedModelRegex = Regex("""use\s+models/([a-zA-Z0-9._-]+)""", RegexOption.IGNORE_CASE)
+
+        fun extractSuggestedGeminiModel(errorMessage: String): String? =
+            suggestedModelRegex.find(errorMessage)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
 
         fun normalizeOpenAiUrl(rawEndpoint: String): String {
             val trimmed = rawEndpoint.trim().trimEnd('/')
@@ -441,21 +469,27 @@ class AiRouter(private val client: OkHttpClient) {
         }
 
         /**
-         * Transparently heals non-existent/legacy model IDs (e.g. "gemini-3.5-flash-lite") so existing saved keys work immediately.
+         * Transparently upgrades deprecated/legacy Gemini model IDs (e.g. gemini-2.5-flash -> gemini-3.5-flash-lite)
+         * while preserving modern model IDs like gemini-3.5-flash-lite intact.
          */
         fun normalizeModelId(rawModelId: String, protocol: String, endpoint: String = ""): String {
             val cleaned = rawModelId.trim().removePrefix("models/")
             if (protocol == "GEMINI_REST" || endpoint.contains("generativelanguage.googleapis.com", true)) {
-                if (cleaned.isEmpty() || cleaned.startsWith("gemini-3.", true) || cleaned.equals("gemini-pro", true)) {
-                    return "gemini-2.5-flash"
+                if (cleaned.isEmpty() ||
+                    cleaned.equals("gemini-2.5-flash", true) ||
+                    cleaned.equals("gemini-2.0-flash", true) ||
+                    cleaned.equals("gemini-1.5-flash", true) ||
+                    cleaned.equals("gemini-pro", true)
+                ) {
+                    return DEFAULT_GEMINI_MODEL
                 }
                 return cleaned
             }
             if (protocol == "ANTHROPIC") {
                 return cleaned.ifEmpty { "claude-3-7-sonnet-latest" }
             }
-            if (cleaned.startsWith("gemini-3.", true)) {
-                return "gemini-2.5-flash"
+            if (cleaned.equals("gemini-2.5-flash", true) || cleaned.equals("gemini-2.0-flash", true)) {
+                return DEFAULT_GEMINI_MODEL
             }
             return cleaned.ifEmpty { "gpt-4o-mini" }
         }
